@@ -8,6 +8,8 @@ Handles GigE Vision 2.0 communication, control channel privilege,
 stream configuration, Bayer demosaicing, and packet pacing on macOS.
 """
 
+import os
+import sys
 import time
 import socket
 import struct
@@ -51,11 +53,20 @@ def ip_to_uint32(ip_str: str) -> int:
 
 
 class BaumerCamera:
-    def __init__(self, camera_ip="169.254.123.85", host_ip="169.254.128.78", packet_size=1440, packet_delay=42000):
+    def __init__(self, camera_ip="169.254.123.85", host_ip="169.254.128.78", packet_size=1440, packet_delay=None):
         self.camera_ip = camera_ip
         self.host_ip = host_ip
         self.packet_size = packet_size
-        self.packet_delay = packet_delay
+        # Linux / Raspberry Pi 5 native Gigabit eth0 with 32MB UDP buffer handles fast 8000-tick pacing (~25-30 FPS);
+        # macOS USB-C Ethernet dongles need gentler 42000-tick pacing to prevent dropped packets.
+        if packet_delay is None:
+            env_delay = os.environ.get("BAUMER_PACKET_DELAY")
+            if env_delay and env_delay.isdigit():
+                self.packet_delay = int(env_delay)
+            else:
+                self.packet_delay = 8000 if sys.platform.startswith("linux") else 42000
+        else:
+            self.packet_delay = packet_delay
         self.client = None
         self.receiver = None
         self.is_streaming = False

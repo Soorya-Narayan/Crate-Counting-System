@@ -77,6 +77,7 @@ def detect_yolov8_head_layers(hn: dict, num_classes: int = 5, imgsz: int = 640) 
 
 
 def main():
+    os.environ.setdefault("USER", "colab")
     parser = argparse.ArgumentParser(description="Compile Milma YOLOv8s ONNX to Hailo-8L HEF")
     parser.add_argument("--onnx", default="../milma_best.onnx", help="Path to milma_best.onnx")
     parser.add_argument("--calib-dir", default="calib_images", help="Calibration images folder")

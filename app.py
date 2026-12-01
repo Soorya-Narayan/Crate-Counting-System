@@ -145,47 +145,42 @@ latest_frame_id = 0
 # ==============================================================================
 def enhance_lens_frame(frame: np.ndarray) -> np.ndarray:
     """
-    Transforms linear raw sensor output into a vibrant, color-accurate image.
-    Applies Auto White Balance, Gamma correction, Brightness/Contrast, and Saturation boost.
+    Fast SIMD-vectorized ISP: transforms linear raw sensor output into a vibrant,
+    color-accurate image (Auto White Balance, Gamma, Brightness/Contrast, Saturation).
     """
     if frame is None or frame.size == 0:
         return frame
 
-    # 1. White Balance (Gray World Color Constancy)
+    # 1. White Balance (Gray World Color Constancy via fast C++ cv2.mean)
     scale_b, scale_g, scale_r = 1.0, 1.0, 1.0
     if lens_settings.get("auto_wb", True):
-        b, g, r = cv2.split(frame)
-        m_b, m_g, m_r = float(np.mean(b)), float(np.mean(g)), float(np.mean(r))
+        m_b, m_g, m_r, _ = cv2.mean(frame)
         m_gray = (m_b + m_g + m_r) / 3.0
         scale_b = float(np.clip(m_gray / (m_b + 1e-5), 0.75, 1.40))
         scale_g = float(np.clip(m_gray / (m_g + 1e-5), 0.75, 1.40))
         scale_r = float(np.clip(m_gray / (m_r + 1e-5), 0.75, 1.40))
 
-    # 2. Build 3-channel LUT for Gamma + Contrast + Brightness + Channel Scales
+    # 2. Vectorized 3-channel uint8 LUT (Gamma + Contrast + Brightness + WB)
     gamma = max(0.4, min(2.0, float(lens_settings.get("gamma", 0.85))))
     inv_gamma = 1.0 / gamma
     contrast = max(0.5, min(2.0, float(lens_settings.get("contrast", 1.18))))
     brightness = float(lens_settings.get("brightness", 5))
 
-    lut = np.zeros((256, 1, 3), dtype=np.uint8)
-    for i in range(256):
-        v = ((i / 255.0) ** inv_gamma) * 255.0
-        v = (v - 128.0) * contrast + 128.0 + brightness
-        lut[i, 0, 0] = np.clip(v * scale_b, 0, 255)  # Blue
-        lut[i, 0, 1] = np.clip(v * scale_g, 0, 255)  # Green
-        lut[i, 0, 2] = np.clip(v * scale_r, 0, 255)  # Red
+    x = np.arange(256, dtype=np.float32)
+    base = (((x / 255.0) ** inv_gamma) * 255.0 - 128.0) * contrast + 128.0 + brightness
+    lut = np.empty((1, 256, 3), dtype=np.uint8)
+    lut[0, :, 0] = np.clip(base * scale_b, 0, 255).astype(np.uint8)
+    lut[0, :, 1] = np.clip(base * scale_g, 0, 255).astype(np.uint8)
+    lut[0, :, 2] = np.clip(base * scale_r, 0, 255).astype(np.uint8)
+    enhanced = cv2.LUT(frame, lut)
 
-    enhanced = np.empty_like(frame)
-    enhanced[:, :, 0] = cv2.LUT(frame[:, :, 0], lut[:, 0, 0])
-    enhanced[:, :, 1] = cv2.LUT(frame[:, :, 1], lut[:, 0, 1])
-    enhanced[:, :, 2] = cv2.LUT(frame[:, :, 2], lut[:, 0, 2])
-
-    # 3. Saturation / Vibrancy in HSV space
+    # 3. Fast uint8 LUT Saturation boost in HSV space (no float32 image copy)
     sat_scale = max(0.5, min(2.5, float(lens_settings.get("saturation", 1.35))))
     if abs(sat_scale - 1.0) > 0.05:
-        hsv = cv2.cvtColor(enhanced, cv2.COLOR_BGR2HSV).astype(np.float32)
-        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * sat_scale, 0, 255)
-        enhanced = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+        hsv = cv2.cvtColor(enhanced, cv2.COLOR_BGR2HSV)
+        sat_lut = np.clip(x * sat_scale, 0, 255).astype(np.uint8)
+        hsv[:, :, 1] = cv2.LUT(hsv[:, :, 1], sat_lut)
+        enhanced = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
 
     return enhanced
 
@@ -683,9 +678,15 @@ def video_capture_worker():
             if baumer_cam is not None and baumer_connected:
                 raw_frame, info = baumer_cam.get_frame(timeout=0.4)
                 if raw_frame is not None:
+                    # Downsample 3MP (2048x1536) -> 1280x960 BEFORE ISP & YOLO for 2.5x faster Pi 5 FPS
+                    rh, rw = raw_frame.shape[:2]
+                    if rw > 1280:
+                        raw_frame = cv2.resize(
+                            raw_frame, (1280, int(rh * (1280.0 / rw))), interpolation=cv2.INTER_LINEAR
+                        )
                     frame = enhance_lens_frame(raw_frame)
                 else:
-                    time.sleep(0.01)
+                    time.sleep(0.005)
 
             # If not yet streaming from Baumer, show standby diagnostic screen
             if frame is None:
