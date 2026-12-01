@@ -32,18 +32,19 @@ sudo apt-get install -y \
     network-manager \
     ethtool
 
-# 2. Enable PCIe Gen 3 in /boot/firmware/config.txt for Hailo-8L AI HAT+
+# 2. Enable PCIe Gen 2 (official stable spec) in /boot/firmware/config.txt for Hailo-8L AI HAT+
 echo ""
-echo "[2/6] Configuring PCIe Gen 3 for Raspberry Pi AI HAT+..."
+echo "[2/6] Configuring PCIe Gen 2 (24/7 industrial stability) for Raspberry Pi AI HAT+..."
 BOOT_CFG="/boot/firmware/config.txt"
 if [ -f "$BOOT_CFG" ]; then
+    sudo sed -i 's/^dtparam=pciex1_gen=3$/dtparam=pciex1_gen=2/' "$BOOT_CFG"
     if ! grep -q "^dtparam=pciex1$" "$BOOT_CFG"; then
         echo "dtparam=pciex1" | sudo tee -a "$BOOT_CFG" >/dev/null
     fi
-    if ! grep -q "^dtparam=pciex1_gen=3$" "$BOOT_CFG"; then
-        echo "dtparam=pciex1_gen=3" | sudo tee -a "$BOOT_CFG" >/dev/null
+    if ! grep -q "^dtparam=pciex1_gen=2$" "$BOOT_CFG"; then
+        echo "dtparam=pciex1_gen=2" | sudo tee -a "$BOOT_CFG" >/dev/null
     fi
-    echo "✓ PCIe Gen 3 enabled in $BOOT_CFG (takes effect after reboot)."
+    echo "✓ PCIe Gen 2 enabled in $BOOT_CFG (takes effect after reboot)."
 else
     echo "⚠ $BOOT_CFG not found; skipping PCIe config."
 fi
@@ -137,3 +138,4 @@ echo "         sudo systemctl status ${SERVICE_NAME}"
 echo "    4. Open the dashboard in any browser on the network:"
 echo "         http://$(hostname).local:5050"
 echo "================================================================"
+
