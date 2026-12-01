@@ -12,6 +12,7 @@ Thumbs.db
 !milma_best.pt
 *.onnx
 !milma_best.onnx
+*_ncnn_model/
 *.engine
 *.bin
 

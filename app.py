@@ -29,10 +29,17 @@ app = Flask(__name__)
 # ==============================================================================
 # GLOBAL CONFIGURATION & TUNING PARAMETERS
 # ==============================================================================
-# YOLO Model
-custom_weights = "milma_best.pt" if os.path.exists("milma_best.pt") else "yolov8n.pt"
+# YOLO Model (auto-selects fastest available runtime: env MODEL_PATH -> NCNN on Pi -> PT)
+if os.environ.get("MODEL_PATH") and os.path.exists(os.environ["MODEL_PATH"]):
+    custom_weights = os.environ["MODEL_PATH"]
+elif os.path.isdir("milma_best_ncnn_model"):
+    custom_weights = "milma_best_ncnn_model"
+elif os.path.exists("milma_best.pt"):
+    custom_weights = "milma_best.pt"
+else:
+    custom_weights = "yolov8n.pt"
 print(f"Loading custom Milma YOLO model from: {custom_weights}...")
-yolo_model = YOLO(custom_weights)
+yolo_model = YOLO(custom_weights, task="detect")
 print(f"✓ Milma YOLO model ready ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
 
 # Detection cutoff (tuned for zero duplicate count on shingled pouches)
@@ -41,7 +48,7 @@ confidence_cutoff = 0.38
 # Hardware Camera & Lens ISP Settings
 baumer_cam: Optional[BaumerCamera] = None
 baumer_connected = False
-camera_source = "simulated"  # 'simulated' (dataset playback) or 'baumer' (physical camera)
+camera_source = os.environ.get("CAMERA_SOURCE", "simulated")  # 'simulated', 'webcam', or 'baumer'
 baumer_exposure_ms = 30.0
 
 # Live Lens ISP Adjustments
