@@ -38,3 +38,8 @@ snapshots/
 dataset/
 annotated/
 master_yolo_dataset/
+
+# Runtime SQLite shift logs
+data/*.db
+data/*.db-wal
+data/*.db-shm

@@ -58,6 +58,8 @@
                         <h2 id="cameraTitle">Overhead Machine Vision Stream: Baumer VCXG.2-32C</h2>
                     </div>
                     <div class="camera-telemetry">
+                        <span id="telemetryEngine" class="engine-badge">⚡ AI ENGINE</span>
+                        <span class="pipe">|</span>
                         <span id="telemetryFps">-- FPS</span>
                         <span class="pipe">|</span>
                         <span id="telemetryExp">Exp: 30.0 ms</span>
@@ -157,8 +159,11 @@
                         <button id="btnToggleRoi" class="btn btn-secondary active" title="Toggle Conveyor ROI Inspection Boundary">
                             <span>🎯 Conveyor ROI [ON]</span>
                         </button>
-                        <button id="btnResetTripwire" class="btn btn-secondary" title="Reset Tripwire Pouch and Crate Counters">
-                            <span>↺ Reset Counts</span>
+                        <button id="btnResetTripwire" class="btn btn-secondary" title="Archive Current Shift & Start New Shift">
+                            <span>📋 New Shift</span>
+                        </button>
+                        <button id="btnExportCsv" class="btn btn-export-csv" title="Download Current Shift CSV Report for Supervisors">
+                            <span>📊 Export Shift CSV</span>
                         </button>
                         <button id="btnResetLens" class="btn btn-secondary" title="Reset Lens Settings to Defaults">
                             <span>↺ Reset Lens</span>
@@ -196,6 +201,63 @@
                 <div class="color-palette-grid" id="colorPaletteGrid">
                     <!-- Dynamically populated by dashboard.js -->
                     <span class="empty-palette">Awaiting object detections...</span>
+                </div>
+            </section>
+
+            <!-- Persistent Shift Production Log (SQLite Power-Cut Safe) -->
+            <section class="shift-log-card">
+                <div class="shift-header">
+                    <div class="shift-title-group">
+                        <span class="shift-wal-badge">💾 SQLITE WAL • POWER-CUT PROTECTED</span>
+                        <h4>Shift Production Log &amp; Supervisor Reports</h4>
+                        <span class="subtitle" id="activeShiftMeta">Active Shift: Loading...</span>
+                    </div>
+                    <div class="shift-header-actions">
+                        <a href="/api/shift/export.csv" class="btn btn-export-csv" id="btnExportActiveShiftLink">📊 Current Shift CSV</a>
+                        <a href="/api/shift/export.csv?scope=all" class="btn btn-secondary">📁 Export All Shifts CSV</a>
+                    </div>
+                </div>
+
+                <div class="shift-kpi-strip">
+                    <div class="shift-stat">
+                        <span class="shift-stat-label">SHIFT CRATES</span>
+                        <span class="shift-stat-val font-mono text-orange" id="shiftTotalCrates">0</span>
+                    </div>
+                    <div class="shift-stat">
+                        <span class="shift-stat-label">SHIFT POUCHES</span>
+                        <span class="shift-stat-val font-mono text-neon" id="shiftTotalPouches">0</span>
+                    </div>
+                    <div class="shift-stat">
+                        <span class="shift-stat-label">GREEN POUCHES</span>
+                        <span class="shift-stat-val font-mono" style="color:#4ade80" id="shiftGreenPouches">0</span>
+                    </div>
+                    <div class="shift-stat">
+                        <span class="shift-stat-label">ORANGE POUCHES</span>
+                        <span class="shift-stat-val font-mono" style="color:#fb923c" id="shiftOrangePouches">0</span>
+                    </div>
+                    <div class="shift-stat">
+                        <span class="shift-stat-label">PURPLE POUCHES</span>
+                        <span class="shift-stat-val font-mono" style="color:#c084fc" id="shiftPurplePouches">0</span>
+                    </div>
+                </div>
+
+                <div class="shift-table-wrap">
+                    <table class="shift-history-table">
+                        <thead>
+                            <tr>
+                                <th>Shift Code</th>
+                                <th>Started</th>
+                                <th>Ended</th>
+                                <th>Crates</th>
+                                <th>Pouches</th>
+                                <th>Green / Orange / Purple</th>
+                                <th>Report</th>
+                            </tr>
+                        </thead>
+                        <tbody id="shiftHistoryBody">
+                            <tr><td colspan="7" class="empty-state">Loading shift history...</td></tr>
+                        </tbody>
+                    </table>
                 </div>
             </section>
         </main>

@@ -9,6 +9,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const camStatusPill = document.getElementById('camStatusPill');
     const camStatusText = document.getElementById('camStatusText');
     const cameraTitle = document.getElementById('cameraTitle');
+    const telemetryEngine = document.getElementById('telemetryEngine');
     const telemetryFps = document.getElementById('telemetryFps');
     const telemetryExp = document.getElementById('telemetryExp');
 
@@ -40,9 +41,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnQuickToggleCrates = document.getElementById('btnQuickToggleCrates');
     const btnToggleRoi = document.getElementById('btnToggleRoi');
     const btnResetTripwire = document.getElementById('btnResetTripwire');
+    const btnExportCsv = document.getElementById('btnExportCsv');
     const btnResetLens = document.getElementById('btnResetLens');
     const btnSnapshot = document.getElementById('btnSnapshot');
     const btnFullscreen = document.getElementById('btnFullscreen');
+
+    // Shift Production Log Elements
+    const activeShiftMeta = document.getElementById('activeShiftMeta');
+    const shiftTotalCrates = document.getElementById('shiftTotalCrates');
+    const shiftTotalPouches = document.getElementById('shiftTotalPouches');
+    const shiftGreenPouches = document.getElementById('shiftGreenPouches');
+    const shiftOrangePouches = document.getElementById('shiftOrangePouches');
+    const shiftPurplePouches = document.getElementById('shiftPurplePouches');
+    const shiftHistoryBody = document.getElementById('shiftHistoryBody');
 
     // Audit & Tracking Elements
     const crateAuditBadge = document.getElementById('crateAuditBadge');
@@ -148,9 +159,26 @@ document.addEventListener('DOMContentLoaded', () => {
             cameraTitle.textContent = 'Plant Test Crate Stream (master_yolo_dataset)';
         }
 
-        // 2. FPS, Exposure & Tripwire KPI Telemetry
+        // 2. Engine, FPS, Exposure & Tripwire KPI Telemetry
+        if (telemetryEngine && data.inference_engine) {
+            telemetryEngine.textContent = `⚡ ${data.inference_engine}`;
+            telemetryEngine.classList.toggle('hailo', data.inference_engine.includes('HAILO'));
+        }
         telemetryFps.textContent = `${(data.fps || 0.0).toFixed(1)} FPS`;
         telemetryExp.textContent = `Exp: ${(data.exposure_ms || 30.0).toFixed(1)} ms`;
+
+        // Sync active shift totals from SQLite
+        if (data.active_shift) {
+            const sh = data.active_shift;
+            if (activeShiftMeta && sh.shift_code) {
+                activeShiftMeta.textContent = `Active Shift: ${sh.shift_code} • Started ${(sh.started_at || '').replace('T', ' ')}`;
+            }
+            if (shiftTotalCrates) shiftTotalCrates.textContent = (sh.total_crates || 0).toLocaleString();
+            if (shiftTotalPouches) shiftTotalPouches.textContent = (sh.total_pouches || 0).toLocaleString();
+            if (shiftGreenPouches) shiftGreenPouches.textContent = (sh.pouch_green || 0).toLocaleString();
+            if (shiftOrangePouches) shiftOrangePouches.textContent = (sh.pouch_orange || 0).toLocaleString();
+            if (shiftPurplePouches) shiftPurplePouches.textContent = (sh.pouch_purple || 0).toLocaleString();
+        }
 
         if (crateAuditBadge && data.last_audit_status) {
             crateAuditBadge.textContent = data.last_audit_status;
@@ -474,17 +502,64 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Reset Tripwire Pouch Count
+    // Start New Shift (Archives current shift into SQLite history)
     if (btnResetTripwire) {
         btnResetTripwire.addEventListener('click', async () => {
-            await fetch('/api/reset_tripwire', {
+            if (!confirm('Close current shift (saved to SQLite history) and start a fresh shift counter?')) {
+                return;
+            }
+            await fetch('/api/shift/new', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({})
             });
             fetchStatus();
+            fetchShiftHistory();
         });
     }
+
+    // 1-Click Current Shift CSV Export
+    if (btnExportCsv) {
+        btnExportCsv.addEventListener('click', () => {
+            window.location.href = `/api/shift/export.csv?t=${Date.now()}`;
+        });
+    }
+
+    // Fetch Recent Shifts History from SQLite
+    async function fetchShiftHistory() {
+        if (!shiftHistoryBody) return;
+        try {
+            const res = await fetch('/api/shift/summary');
+            if (!res.ok) return;
+            const d = await res.json();
+            const shifts = d.recent_shifts || [];
+            if (shifts.length === 0) {
+                shiftHistoryBody.innerHTML = '<tr><td colspan="7" class="empty-state">No shifts logged yet.</td></tr>';
+                return;
+            }
+            shiftHistoryBody.innerHTML = shifts.map(s => {
+                const isActive = !s.ended_at;
+                const endedLabel = isActive
+                    ? '<span class="badge-pass" style="padding:2px 7px;font-size:0.7rem;">ACTIVE</span>'
+                    : (s.ended_at || '').replace('T', ' ');
+                return `
+                    <tr>
+                        <td class="font-mono">${s.shift_code}</td>
+                        <td class="font-mono">${(s.started_at || '').replace('T', ' ')}</td>
+                        <td class="font-mono">${endedLabel}</td>
+                        <td class="font-mono text-orange">${(s.total_crates || 0).toLocaleString()}</td>
+                        <td class="font-mono text-neon">${(s.total_pouches || 0).toLocaleString()}</td>
+                        <td class="font-mono">${s.pouch_green || 0} / ${s.pouch_orange || 0} / ${s.pouch_purple || 0}</td>
+                        <td><a href="/api/shift/export.csv?shift_id=${s.id}" class="btn-csv-mini">CSV ↓</a></td>
+                    </tr>
+                `;
+            }).join('');
+        } catch (err) {
+            console.error('Error fetching shift history:', err);
+        }
+    }
+    fetchShiftHistory();
+    setInterval(fetchShiftHistory, 5000);
 
     // Source Toggle
     if (btnSrcWebcam) {

@@ -1,0 +1,3 @@
+# Hailo Dataflow Compiler Model Script for Milma YOLOv8s (5 Classes, Hailo-8L 13 TOPS)
+normalization1 = normalization([0.0, 0.0, 0.0], [255.0, 255.0, 255.0])
+nms_postprocess(meta_arch=yolov8, engine=cpu, nms_scores_th=0.25, nms_iou_th=0.45, classes=5, max_proposals_per_class=100)

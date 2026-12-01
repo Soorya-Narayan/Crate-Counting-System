@@ -19,6 +19,8 @@ from flask import Flask, render_template, Response, jsonify, request
 from ultralytics import YOLO
 
 from baumer_camera import BaumerCamera
+from shift_logger import ShiftLogger
+from hailo_detector import HailoYOLODetector, is_hailo_available
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -29,18 +31,38 @@ app = Flask(__name__)
 # ==============================================================================
 # GLOBAL CONFIGURATION & TUNING PARAMETERS
 # ==============================================================================
-# YOLO Model (auto-selects fastest available runtime: env MODEL_PATH -> NCNN on Pi -> PT)
-if os.environ.get("MODEL_PATH") and os.path.exists(os.environ["MODEL_PATH"]):
-    custom_weights = os.environ["MODEL_PATH"]
+# Power-Cut Safe SQLite Shift Logger (WAL mode)
+shift_logger = ShiftLogger(os.environ.get("SHIFT_DB_PATH", "data/milma_shifts.db"))
+_restored_shift = shift_logger.get_active_shift()
+
+# YOLO Model (auto-selects fastest available runtime:
+#   1. MODEL_PATH env var
+#   2. milma_best.hef on Hailo-8L 13 TOPS NPU (~58 FPS)
+#   3. milma_best_ncnn_model on ARM64 NEON (~6.3 FPS)
+#   4. milma_best.pt PyTorch)
+inference_engine = "PYTORCH"
+custom_weights = None
+env_model = os.environ.get("MODEL_PATH")
+
+if env_model and os.path.exists(env_model):
+    custom_weights = env_model
+elif os.path.exists("milma_best.hef") and is_hailo_available():
+    custom_weights = "milma_best.hef"
 elif os.path.isdir("milma_best_ncnn_model"):
     custom_weights = "milma_best_ncnn_model"
 elif os.path.exists("milma_best.pt"):
     custom_weights = "milma_best.pt"
 else:
     custom_weights = "yolov8n.pt"
+
 print(f"Loading custom Milma YOLO model from: {custom_weights}...")
-yolo_model = YOLO(custom_weights, task="detect")
-print(f"✓ Milma YOLO model ready ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
+if custom_weights.endswith(".hef"):
+    yolo_model = HailoYOLODetector(custom_weights)
+    inference_engine = "HAILO-8L NPU"
+else:
+    yolo_model = YOLO(custom_weights, task="detect")
+    inference_engine = "NCNN ARM64" if custom_weights.endswith("_ncnn_model") else "PYTORCH"
+print(f"✓ Milma YOLO model ready [{inference_engine}] ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
 
 # Detection cutoff (tuned for zero duplicate count on shingled pouches)
 confidence_cutoff = 0.38
@@ -79,8 +101,8 @@ detection_filters = {
 }
 
 tracker_state = {
-    "total_counted_pouches": 0,
-    "total_counted_crates": 0,
+    "total_counted_pouches": int(_restored_shift.get("total_pouches", 0)),
+    "total_counted_crates": int(_restored_shift.get("total_crates", 0)),
     "pulse_frames": 0,
     "counted_track_ids": set(),
     "counted_crate_track_ids": set(),
@@ -94,8 +116,10 @@ tracker_state = {
 # Stream Frame & Telemetry State
 latest_jpeg_frame: Optional[bytes] = None
 latest_telemetry: Dict[str, Any] = {
-    "camera_source": "simulated",
+    "camera_source": camera_source,
     "camera_connected": False,
+    "inference_engine": inference_engine,
+    "active_shift": _restored_shift,
     "fps": 0.0,
     "exposure_ms": 30.0,
     "lens_settings": lens_settings,
@@ -105,8 +129,8 @@ latest_telemetry: Dict[str, Any] = {
     "roi_enabled": True,
     "detect_pouches": True,
     "detect_crates": True,
-    "total_counted_pouches": 0,
-    "total_counted_crates": 0,
+    "total_counted_pouches": int(_restored_shift.get("total_pouches", 0)),
+    "total_counted_crates": int(_restored_shift.get("total_crates", 0)),
     "current_crate_pouches": 0,
     "current_crates_count": 0,
     "last_audit_status": "NOMINAL (20/20)",
@@ -378,6 +402,16 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                             tracker_state["counted_track_ids"].add(tid)
                             tracker_state["total_counted_pouches"] += 1
                             tracker_state["pulse_frames"] = 8
+                            try:
+                                shift_logger.record_crossing(
+                                    event_type="pouch",
+                                    class_name=item["obj_name"],
+                                    track_id=tid,
+                                    confidence=item["conf"],
+                                    audit_status=tracker_state["last_audit_status"],
+                                )
+                            except Exception as e:
+                                logger.warning(f"Shift log pouch write error: {e}")
                 tracker_state["track_prev_positions"][tid] = (cx, cy, now_time)
 
     # 2. Crate crossing tracking
@@ -394,6 +428,16 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                             tracker_state["counted_crate_track_ids"].add(tid)
                             tracker_state["total_counted_crates"] += 1
                             tracker_state["pulse_frames"] = 8
+                            try:
+                                shift_logger.record_crossing(
+                                    event_type="crate",
+                                    class_name=item["obj_name"],
+                                    track_id=tid,
+                                    confidence=item["conf"],
+                                    audit_status=tracker_state["last_audit_status"],
+                                )
+                            except Exception as e:
+                                logger.warning(f"Shift log crate write error: {e}")
                 tracker_state["track_prev_positions"][tid] = (cx, cy, now_time)
 
     # Clean old tracks (> 30s)
@@ -769,6 +813,8 @@ def video_capture_worker():
                     latest_telemetry.update({
                         "camera_source": camera_source,
                         "camera_connected": baumer_connected,
+                        "inference_engine": inference_engine,
+                        "active_shift": shift_logger.get_active_shift(),
                         "fps": current_fps,
                         "exposure_ms": baumer_exposure_ms,
                         "lens_settings": dict(lens_settings),
@@ -955,9 +1001,13 @@ def toggle_detection():
 
 
 @app.route('/api/reset_tripwire', methods=['POST'])
+@app.route('/api/shift/new', methods=['POST'])
 def reset_tripwire():
-    """Resets persistent tripwire pouch and crate counts."""
+    """Closes active shift into SQLite history and starts a fresh shift counter."""
     global tracker_state
+    data = request.json or {}
+    notes = str(data.get("notes", "")).strip()
+    new_shift = shift_logger.start_new_shift(notes=notes)
     tracker_state["total_counted_pouches"] = 0
     tracker_state["total_counted_crates"] = 0
     tracker_state["counted_track_ids"].clear()
@@ -965,8 +1015,35 @@ def reset_tripwire():
     tracker_state["track_prev_positions"].clear()
     return jsonify({
         "total_counted_pouches": 0,
-        "total_counted_crates": 0
+        "total_counted_crates": 0,
+        "active_shift": new_shift
     })
+
+
+@app.route('/api/shift/summary')
+def get_shift_summary():
+    """Returns active shift totals and recent shift history from SQLite."""
+    return jsonify({
+        "active_shift": shift_logger.get_active_shift(),
+        "recent_shifts": shift_logger.get_recent_shifts(limit=12),
+        "inference_engine": inference_engine,
+    })
+
+
+@app.route('/api/shift/export.csv')
+def export_shift_csv():
+    """1-Click CSV export for current shift, specific shift_id, or all shifts."""
+    scope = request.args.get("scope", "single").lower()
+    shift_id_raw = request.args.get("shift_id")
+    shift_id = int(shift_id_raw) if (shift_id_raw and shift_id_raw.isdigit()) else None
+
+    csv_data = shift_logger.export_shift_csv(shift_id=shift_id, scope=scope)
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    fname = f"milma_all_shifts_{ts}.csv" if scope == "all" else f"milma_shift_report_{ts}.csv"
+    res = Response(csv_data, mimetype='text/csv; charset=utf-8')
+    res.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
+    res.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    return res
 
 
 if __name__ == '__main__':
