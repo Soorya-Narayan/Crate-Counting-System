@@ -132,7 +132,10 @@ class HailoYOLODetector:
                 match_thresh=0.8,
                 fuse_score=True,
             )
-            return BYTETracker(args, frame_rate=30)
+            try:
+                return BYTETracker(args, frame_rate=30)
+            except TypeError:
+                return BYTETracker(args)
         except Exception as e:
             logger.warning(f"BYTETracker unavailable ({e}); falling back to stateless detection IDs.")
             return None
@@ -291,3 +294,4 @@ class HailoYOLODetector:
             self._ng_ctx.__exit__(None, None, None)
         except Exception:
             pass
+
