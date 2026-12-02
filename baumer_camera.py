@@ -73,7 +73,7 @@ class BaumerCamera:
         self.width = 2048
         self.height = 1536
         self.current_exposure_us = 25000  # Default 25 ms
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def get_effective_host_ip(self) -> str:
         """Determines the local IP address through which the camera is reachable."""
