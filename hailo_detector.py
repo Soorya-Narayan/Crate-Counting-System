@@ -39,6 +39,21 @@ def is_hailo_available() -> bool:
         return False
 
 
+class _Detections:
+    """Subscriptable detection container compatible with Ultralytics 8.4 BYTETracker."""
+    def __init__(self, xyxy: np.ndarray, xywh: np.ndarray, conf: np.ndarray, cls: np.ndarray):
+        self.xyxy = xyxy
+        self.xywh = xywh
+        self.conf = conf
+        self.cls = cls
+
+    def __len__(self) -> int:
+        return len(self.conf)
+
+    def __getitem__(self, idx):
+        return _Detections(self.xyxy[idx], self.xywh[idx], self.conf[idx], self.cls[idx])
+
+
 class _BoxProxy:
     """Minimal Ultralytics-compatible single box proxy for app.py."""
     def __init__(self, xyxy: np.ndarray, cls_id: int, conf: float):
@@ -125,11 +140,11 @@ class HailoYOLODetector:
 
             args = SimpleNamespace(
                 tracker_type="bytetrack",
-                track_high_thresh=0.45,
-                track_low_thresh=0.1,
-                new_track_thresh=0.5,
+                track_high_thresh=0.35,
+                track_low_thresh=0.10,
+                new_track_thresh=0.38,
                 track_buffer=30,
-                match_thresh=0.8,
+                match_thresh=0.80,
                 fuse_score=True,
             )
             try:
@@ -263,6 +278,17 @@ class HailoYOLODetector:
         """Ultralytics-compatible .track() returning [SimpleNamespace(boxes=...)]."""
         xyxy, cls_ids, confs = self.predict_raw(frame, conf=conf, iou=iou)
         if len(xyxy) == 0:
+            if self._tracker is not None:
+                try:
+                    empty = _Detections(
+                        np.empty((0, 4), dtype=np.float32),
+                        np.empty((0, 4), dtype=np.float32),
+                        np.empty((0,), dtype=np.float32),
+                        np.empty((0,), dtype=np.float32),
+                    )
+                    self._tracker.update(empty, frame)
+                except Exception:
+                    pass
             return [SimpleNamespace(boxes=None)]
 
         track_ids = None
@@ -273,15 +299,17 @@ class HailoYOLODetector:
                 xywh[:, 1] = (xyxy[:, 1] + xyxy[:, 3]) / 2.0
                 xywh[:, 2] = xyxy[:, 2] - xyxy[:, 0]
                 xywh[:, 3] = xyxy[:, 3] - xyxy[:, 1]
-                det_obj = SimpleNamespace(xywh=xywh, conf=confs, cls=cls_ids.astype(np.float32))
+                det_obj = _Detections(xyxy, xywh, confs, cls_ids.astype(np.float32))
                 tracks = self._tracker.update(det_obj, frame)
                 if tracks is not None and len(tracks) > 0:
                     xyxy = tracks[:, :4].astype(np.float32)
                     track_ids = tracks[:, 4].astype(np.int32)
                     confs = tracks[:, 5].astype(np.float32)
                     cls_ids = tracks[:, 6].astype(np.int32)
+                else:
+                    return [SimpleNamespace(boxes=None)]
             except Exception as e:
-                logger.debug(f"ByteTrack update fallback: {e}")
+                logger.warning(f"ByteTrack update fallback: {e}")
 
         return [SimpleNamespace(boxes=_BoxesCollection(xyxy, cls_ids, confs, track_ids))]
 
