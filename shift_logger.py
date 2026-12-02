@@ -642,7 +642,7 @@ class ShiftLogger:
             [
                 [
                     client_img,
-                    Paragraph(f"<b>Client:</b> Milma Kottayam Dairy<br/><b>Shift Code:</b> {shift_dict['shift_code']}", cell_style),
+                    Paragraph(f"<b>Milma Kottayam Dairy</b><br/><b>Shift Code:</b> {shift_dict['shift_code']}", cell_style),
                     Paragraph(
                         f"<b>Started:</b> {(shift_dict['started_at'] or '--').replace('T', ' ')}<br/>"
                         f"<b>Ended:</b> {(shift_dict['ended_at'] or 'ACTIVE').replace('T', ' ')}  |  <b>Generated:</b> {gen_time}",
