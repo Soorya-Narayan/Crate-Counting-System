@@ -404,38 +404,11 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     tracker_state["current_crate_pouches"] = crate_pouch_count
     tracker_state["current_crates_count"] = crates_in_view
 
-    # Tripwire Line Crossing Logic
+    # Tripwire Line Crossing Logic (Crate-Gated: pouches are ONLY added to shift totals
+    # when their crate crosses the tripwire, ensuring 100% crate-to-pouch reconciliation)
     line_y = int(tripwire_settings.get("y_norm", 0.52) * h)
-    now_time = time.time()
+    now_time = time.monotonic()
 
-    # 1. Pouch crossing tracking
-    if detect_pouches:
-        for item in pouch_items:
-            tid = item["track_id"]
-            cx, cy = item["center"]
-            if tid is not None:
-                prev_info = tracker_state["track_prev_positions"].get(tid)
-                if prev_info is not None:
-                    prev_cx, prev_cy, _ = prev_info
-                    # Check crossing top to bottom (or reverse)
-                    if (prev_cy < line_y <= cy) or (prev_cy > line_y >= cy):
-                        if tid not in tracker_state["counted_track_ids"]:
-                            tracker_state["counted_track_ids"].add(tid)
-                            tracker_state["total_counted_pouches"] += 1
-                            tracker_state["pulse_frames"] = 8
-                            try:
-                                shift_logger.record_crossing(
-                                    event_type="pouch",
-                                    class_name=item["obj_name"],
-                                    track_id=tid,
-                                    confidence=item["conf"],
-                                    audit_status=tracker_state["last_audit_status"],
-                                )
-                            except Exception as e:
-                                logger.warning(f"Shift log pouch write error: {e}")
-                tracker_state["track_prev_positions"][tid] = (cx, cy, now_time)
-
-    # 2. Crate crossing tracking with spatial per-crate pouch classification
     if detect_crates:
         for item in crate_items:
             tid = item["track_id"]
@@ -443,17 +416,20 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
             bx1, by1, bx2, by2 = item["bbox"]
             if tid is not None:
                 # Count pouches spatially contained within this specific crate (6% rim margin)
-                mx = int((bx2 - bx1) * 0.06)
-                my = int((by2 - by1) * 0.06)
-                in_crate = [
-                    p for p in pouch_items
-                    if (bx1 - mx) <= p["center"][0] <= (bx2 + mx)
-                    and (by1 - my) <= p["center"][1] <= (by2 + my)
-                ]
-                cur_total = len(in_crate)
-                cur_green = sum(1 for p in in_crate if p["obj_name"] == "pouch_green")
-                cur_orange = sum(1 for p in in_crate if p["obj_name"] == "pouch_orange")
-                cur_purple = sum(1 for p in in_crate if p["obj_name"] == "pouch_purple")
+                if detect_pouches:
+                    mx = int((bx2 - bx1) * 0.06)
+                    my = int((by2 - by1) * 0.06)
+                    in_crate = [
+                        p for p in pouch_items
+                        if (bx1 - mx) <= p["center"][0] <= (bx2 + mx)
+                        and (by1 - my) <= p["center"][1] <= (by2 + my)
+                    ]
+                    cur_total = len(in_crate)
+                    cur_green = sum(1 for p in in_crate if p["obj_name"] == "pouch_green")
+                    cur_orange = sum(1 for p in in_crate if p["obj_name"] == "pouch_orange")
+                    cur_purple = sum(1 for p in in_crate if p["obj_name"] == "pouch_purple")
+                else:
+                    cur_total = cur_green = cur_orange = cur_purple = 0
 
                 # Track peak stable pouch count for this crate while in camera view
                 prev_peak = tracker_state["crate_pouch_peaks"].get(tid)
@@ -472,11 +448,13 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                     if (prev_cy < line_y <= cy) or (prev_cy > line_y >= cy):
                         if tid not in tracker_state["counted_crate_track_ids"]:
                             tracker_state["counted_crate_track_ids"].add(tid)
-                            tracker_state["total_counted_crates"] += 1
-                            tracker_state["pulse_frames"] = 8
                             snap = tracker_state["crate_pouch_peaks"].get(
                                 tid, {"total": cur_total, "green": cur_green, "orange": cur_orange, "purple": cur_purple}
                             )
+                            tracker_state["total_counted_crates"] += 1
+                            if detect_pouches:
+                                tracker_state["total_counted_pouches"] += snap["total"]
+                            tracker_state["pulse_frames"] = 8
                             try:
                                 shift_logger.record_crate_audit(
                                     crate_type=item["obj_name"],

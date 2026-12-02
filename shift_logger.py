@@ -204,13 +204,21 @@ class ShiftLogger:
         fill_status = classify_crate_fill(pouch_count, expected_pouches)
         conf_pct = round(float(confidence) * 100.0, 1) if confidence <= 1.0 else round(float(confidence), 1)
 
-        col_updates = ["total_crates = total_crates + 1"]
+        col_updates = [
+            "total_crates = total_crates + 1",
+            "total_pouches = total_pouches + ?",
+            "pouch_green = pouch_green + ?",
+            "pouch_orange = pouch_orange + ?",
+            "pouch_purple = pouch_purple + ?",
+        ]
+        params: List[Any] = [int(pouch_count), int(pouch_green), int(pouch_orange), int(pouch_purple)]
         if crate_type == "empty_tray" or fill_status == "EMPTY":
             col_updates.append("empty_trays = empty_trays + 1")
         if fill_status == "UNDERFILLED":
             col_updates.append("underfilled_alerts = underfilled_alerts + 1")
         elif fill_status == "OVERFILLED":
             col_updates.append("overfilled_alerts = overfilled_alerts + 1")
+        params.append(self.active_shift_id)
 
         with self._lock, self._connect() as conn:
             seq_row = conn.execute(
@@ -262,7 +270,7 @@ class ShiftLogger:
             )
             conn.execute(
                 f"UPDATE shifts SET {', '.join(col_updates)} WHERE id = ?",
-                (self.active_shift_id,),
+                tuple(params),
             )
             row = conn.execute("SELECT * FROM crate_audits WHERE id = ?", (cur.lastrowid,)).fetchone()
             return dict(row) if row else {}
