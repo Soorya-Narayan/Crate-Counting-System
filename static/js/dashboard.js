@@ -82,20 +82,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Map object class names to emoji icons
     function getObjectIcon(name) {
         const lower = (name || '').toLowerCase();
-        if (lower.includes('scissor')) return '✂️';
-        if (lower.includes('bottle')) return '🧴';
-        if (lower.includes('cup') || lower.includes('mug')) return '☕';
-        if (lower.includes('mouse')) return '🖱️';
-        if (lower.includes('phone') || lower.includes('cell')) return '📱';
-        if (lower.includes('knife') || lower.includes('fork') || lower.includes('spoon')) return '🍴';
-        if (lower.includes('book')) return '📖';
-        if (lower.includes('keyboard')) return '⌨️';
-        if (lower.includes('laptop')) return '💻';
-        if (lower.includes('backpack') || lower.includes('bag') || lower.includes('handbag')) return '🎒';
-        if (lower.includes('chair')) return '🪑';
-        if (lower.includes('apple') || lower.includes('banana') || lower.includes('orange')) return '🍎';
-        if (lower.includes('clock') || lower.includes('watch')) return '⏱️';
-        if (lower.includes('remote')) return '🎛️';
+        if (lower.includes('pouch')) return '🥛';
+        if (lower.includes('crate') || lower.includes('tray')) return '📦';
         return '🔍';
     }
 
@@ -273,7 +261,7 @@ document.addEventListener('DOMContentLoaded', () => {
         totalObjectsBadge.textContent = `${objects.length} Object${objects.length === 1 ? '' : 's'}`;
 
         if (objects.length === 0) {
-            detectedChipsContainer.innerHTML = '<span class="empty-state">No objects currently in camera frame. Place scissors, bottles, cups, phone, mouse, or items in view...</span>';
+            detectedChipsContainer.innerHTML = '<span class="empty-state">Awaiting crates or milk pouches on conveyor...</span>';
         } else {
             detectedChipsContainer.innerHTML = objects.map(item => {
                 const icon = getObjectIcon(item.object);
