@@ -484,34 +484,77 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
         tracker_state["last_audit_status"] = "EMPTY CONVEYOR / TRAY"
         tracker_state["last_audit_class"] = "badge-warn"
 
-    # VISUAL OVERLAYS:
-    # 1. Conveyor ROI Mask Boundary
-    if is_roi_enabled:
-        cv2.rectangle(annotated, (rx1, ry1), (rx2, ry2), (0, 220, 255), 2)
-        cv2.putText(annotated, "[ CONVEYOR INSPECTION ROI - ACTIVE ]", (rx1 + 12, max(24, ry1 + 22)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 255), 2, cv2.LINE_AA)
+    # ==========================================================================
+    # INDUSTRIAL CAMERA HUD OVERLAYS (Goose Azure/Aqua + MEXai Cyan/Magenta)
+    # ==========================================================================
+    # OpenCV BGR Brand Palette
+    BGR_PANEL = (24, 15, 10)          # #0A0F18 Obsidian
+    BGR_GOOSE_AZURE = (255, 168, 24)  # #18A8FF
+    BGR_GOOSE_AQUA = (200, 230, 44)   # #2CE6C8
+    BGR_MEXAI_CYAN = (255, 229, 0)    # #00E5FF
+    BGR_MEXAI_MAG = (255, 28, 217)    # #D91CFF
+    BGR_PASS_MINT = (138, 229, 34)    # #22E58A
+    BGR_GRID_LINE = (110, 90, 45)
 
-    # 2. Tripwire Virtual Line
+    def _draw_corner_brackets(img, bx1, by1, bx2, by2, color, length=18, thick=2):
+        l = max(6, min(length, (bx2 - bx1) // 3, (by2 - by1) // 3))
+        cv2.line(img, (bx1, by1), (bx1 + l, by1), color, thick, cv2.LINE_AA)
+        cv2.line(img, (bx1, by1), (bx1, by1 + l), color, thick, cv2.LINE_AA)
+        cv2.line(img, (bx2, by1), (bx2 - l, by1), color, thick, cv2.LINE_AA)
+        cv2.line(img, (bx2, by1), (bx2, by1 + l), color, thick, cv2.LINE_AA)
+        cv2.line(img, (bx1, by2), (bx1 + l, by2), color, thick, cv2.LINE_AA)
+        cv2.line(img, (bx1, by2), (bx1, by2 - l), color, thick, cv2.LINE_AA)
+        cv2.line(img, (bx2, by2), (bx2 - l, by2), color, thick, cv2.LINE_AA)
+        cv2.line(img, (bx2, by2), (bx2, by2 - l), color, thick, cv2.LINE_AA)
+
+    def _draw_hud_pill(img, px, py, text, accent_bgr, font_scale=0.46, text_bgr=(240, 245, 250)):
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        (tw, th), _ = cv2.getTextSize(text, font, font_scale, 1)
+        pad_x, pad_y = 9, 5
+        x1p, y1p = max(0, px), max(0, py - th - pad_y * 2)
+        x2p, y2p = min(w - 1, x1p + tw + pad_x * 2 + 4), min(h - 1, y1p + th + pad_y * 2)
+        cv2.rectangle(img, (x1p, y1p), (x2p, y2p), BGR_PANEL, -1)
+        cv2.rectangle(img, (x1p, y1p), (x2p, y2p), BGR_GRID_LINE, 1)
+        cv2.rectangle(img, (x1p, y1p), (min(w - 1, x1p + 3), y2p), accent_bgr, -1)
+        cv2.putText(img, text, (x1p + pad_x + 2, y2p - pad_y), font, font_scale, text_bgr, 1, cv2.LINE_AA)
+
+    # 1. Conveyor ROI Boundary (Machined Corner Brackets + Subtle Guide)
+    if is_roi_enabled:
+        cv2.rectangle(annotated, (rx1, ry1), (rx2, ry2), BGR_GRID_LINE, 1)
+        _draw_corner_brackets(annotated, rx1, ry1, rx2, ry2, BGR_GOOSE_AQUA, length=28, thick=2)
+        _draw_hud_pill(annotated, rx1 + 10, max(58, ry1 + 26), "INSPECTION ROI  ACTIVE", BGR_GOOSE_AQUA, font_scale=0.44)
+
+    # 2. Precision Laser Tripwire Line (Cyan -> Mint Flash on Crossing)
     if tripwire_settings.get("enabled", True):
         is_pulsing = tracker_state["pulse_frames"] > 0
         if is_pulsing:
             tracker_state["pulse_frames"] -= 1
-        tw_color = (40, 245, 60) if is_pulsing else (0, 165, 255)
+        tw_color = BGR_PASS_MINT if is_pulsing else BGR_MEXAI_CYAN
         tw_thick = 3 if is_pulsing else 2
-        cv2.line(annotated, (rx1, line_y), (rx2, line_y), tw_color, tw_thick)
-        tw_label = f"TRIPWIRE • POUCHES: {tracker_state['total_counted_pouches']} | CRATES: {tracker_state['total_counted_crates']}"
-        cv2.putText(annotated, tw_label, (rx1 + 12, max(25, line_y - 8)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.52, tw_color, 2, cv2.LINE_AA)
+
+        # Draw crisp segmented laser line across ROI
+        dash_len, gap_len = 18, 8
+        for sx in range(rx1, rx2, dash_len + gap_len):
+            ex = min(rx2, sx + dash_len)
+            cv2.line(annotated, (sx, line_y), (ex, line_y), tw_color, tw_thick, cv2.LINE_AA)
+
+        # Left & right precision edge markers
+        tri_l = np.array([[rx1, line_y - 6], [rx1 + 10, line_y], [rx1, line_y + 6]], dtype=np.int32)
+        tri_r = np.array([[rx2, line_y - 6], [rx2 - 10, line_y], [rx2, line_y + 6]], dtype=np.int32)
+        cv2.fillPoly(annotated, [tri_l, tri_r], tw_color)
+
+        tw_label = f"TRIPWIRE   CRATES: {tracker_state['total_counted_crates']}  |  POUCHES: {tracker_state['total_counted_pouches']}"
+        _draw_hud_pill(annotated, rx1 + 14, max(44, line_y - 8), tw_label, tw_color, font_scale=0.46)
 
     detected_items = []
     color_dist: Dict[str, int] = {}
 
     CUSTOM_CLASSES = {
-        "crate": {"bgr": (240, 110, 20), "hex": "#3b82f6", "color": "BLUE"},
-        "empty_tray": {"bgr": (0, 215, 245), "hex": "#eab308", "color": "YELLOW"},
-        "pouch_green": {"bgr": (40, 205, 50), "hex": "#22c55e", "color": "GREEN"},
-        "pouch_orange": {"bgr": (0, 135, 245), "hex": "#f97316", "color": "ORANGE"},
-        "pouch_purple": {"bgr": (210, 60, 175), "hex": "#a855f7", "color": "PURPLE"}
+        "crate": {"bgr": BGR_GOOSE_AZURE, "hex": "#18a8ff", "color": "BLUE"},
+        "empty_tray": {"bgr": BGR_MEXAI_CYAN, "hex": "#00e5ff", "color": "CYAN"},
+        "pouch_green": {"bgr": (125, 225, 45), "hex": "#2ce6c8", "color": "GREEN"},
+        "pouch_orange": {"bgr": (30, 145, 255), "hex": "#fb923c", "color": "ORANGE"},
+        "pouch_purple": {"bgr": (245, 70, 215), "hex": "#d946ef", "color": "PURPLE"}
     }
 
     for item in filtered_items:
@@ -541,43 +584,37 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
             "bbox": [x1, y1, x2, y2]
         })
 
-        # Draw visual annotation
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), bgr_color, 2)
+        # Industrial machined bounding box (thin outline + bold corner ticks)
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), bgr_color, 1, cv2.LINE_AA)
+        _draw_corner_brackets(annotated, x1, y1, x2, y2, bgr_color, length=16, thick=2)
 
         tid_tag = f" #{tid}" if tid is not None else ""
-        label = f"{obj_name.upper()}{tid_tag} • {color_name} ({int(conf * 100)}%)"
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        font_scale = 0.52 if w < 1200 else 0.65
-        thickness = 1 if w < 1200 else 2
-        (lw, lh), _ = cv2.getTextSize(label, font, font_scale, thickness)
+        short_name = obj_name.replace("pouch_", "").replace("_", " ").upper()
+        label = f"{short_name}{tid_tag}  {int(conf * 100)}%"
+        _draw_hud_pill(annotated, x1, max(26, y1 - 3), label, bgr_color, font_scale=0.44 if w < 1200 else 0.50)
 
-        # Badge background
-        badge_y1 = max(0, y1 - lh - 8)
-        badge_y2 = max(lh + 8, y1)
-        cv2.rectangle(annotated, (x1, badge_y1), (x1 + lw + 12, badge_y2), bgr_color, -1)
-
-        # Text color (contrast-aware)
-        text_color = (0, 0, 0) if color_name in ["WHITE", "YELLOW", "CYAN", "PINK"] else (255, 255, 255)
-        cv2.putText(annotated, label, (x1 + 6, max(lh + 2, y1 - 3)), font, font_scale, text_color, thickness, cv2.LINE_AA)
-
-    # Top HUD Bar
-    hud_h = 50 if h < 1000 else 64
-    cv2.rectangle(annotated, (0, 0), (w, hud_h), (16, 18, 22), -1)
-    cv2.line(annotated, (0, hud_h), (w, hud_h), (50, 55, 65), 1)
+    # Sleek Minimal Industrial Top HUD Bar
+    hud_h = 34 if h < 1000 else 44
+    cv2.rectangle(annotated, (0, 0), (w, hud_h), BGR_PANEL, -1)
+    # Two-tone Goose + MEXai precision bottom rule
+    mid_w = w // 2
+    cv2.line(annotated, (0, hud_h), (mid_w, hud_h), BGR_GOOSE_AZURE, 2)
+    cv2.line(annotated, (mid_w, hud_h), (w, hud_h), BGR_MEXAI_CYAN, 2)
 
     hud_font = cv2.FONT_HERSHEY_SIMPLEX
-    hud_scale = 0.6 if w < 1200 else 0.75
-    cv2.putText(annotated, "MILMA VISION AI • BYTETRACK & ROI INSPECTION", (18, int(hud_h * 0.65)),
-                hud_font, hud_scale, (0, 215, 255), 2, cv2.LINE_AA)
+    hud_scale = 0.48 if w < 1200 else 0.56
+    cv2.putText(annotated, "VISION", (14, int(hud_h * 0.68)),
+                hud_font, hud_scale, BGR_GOOSE_AQUA, 2, cv2.LINE_AA)
+    cv2.putText(annotated, "|  CONVEYOR INSPECTION", (86 if w < 1200 else 98, int(hud_h * 0.68)),
+                hud_font, hud_scale * 0.88, (215, 225, 238), 1, cv2.LINE_AA)
 
-    # Tally in HUD
-    tally_items = [f"{k}: {v}" for k, v in sorted(color_dist.items())]
-    pouch_status_str = f"Pouches: {crate_pouch_count}/20" if detect_pouches else "Pouches: OFF"
-    crate_status_str = f"Crates: {crates_in_view}" if detect_crates else "Crates: OFF"
-    tally_str = f"{pouch_status_str} | {crate_status_str}" + (f" | {' • '.join(tally_items)}" if tally_items else "")
-    (tw, th), _ = cv2.getTextSize(tally_str, hud_font, hud_scale * 0.72, 1)
-    cv2.putText(annotated, tally_str, (w - tw - 18, int(hud_h * 0.65)),
-                hud_font, hud_scale * 0.72, (220, 220, 220), 1, cv2.LINE_AA)
+    # Compact Right Tally
+    pouch_status_str = f"POUCHES: {crate_pouch_count}/20" if detect_pouches else "POUCHES: OFF"
+    crate_status_str = f"CRATES: {crates_in_view}" if detect_crates else "CRATES: OFF"
+    tally_str = f"{crate_status_str}   |   {pouch_status_str}"
+    (tw, _), _ = cv2.getTextSize(tally_str, hud_font, hud_scale * 0.85, 1)
+    cv2.putText(annotated, tally_str, (w - tw - 14, int(hud_h * 0.68)),
+                hud_font, hud_scale * 0.85, (235, 242, 250), 1, cv2.LINE_AA)
 
     telemetry = {
         "detected_objects": [
@@ -609,50 +646,49 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
 
 
 def make_baumer_standby_frame(error_msg: str = "") -> np.ndarray:
-    """Renders a sleek, animated diagnostic screen when Baumer GigE camera is searching/offline."""
+    """Renders an industrial Goose/MEXai standby screen when Baumer GigE camera is offline."""
     w, h = 1280, 720
     frame = np.zeros((h, w, 3), dtype=np.uint8)
-    frame[:] = (18, 22, 28)
+    frame[:] = (18, 10, 6)  # #060A12 Obsidian
 
-    # Technical grid
-    for gx in range(0, w, 64):
-        cv2.line(frame, (gx, 0), (gx, h), (26, 32, 42), 1)
-    for gy in range(0, h, 64):
-        cv2.line(frame, (0, gy), (w, gy), (26, 32, 42), 1)
+    # Subtle industrial engineering grid
+    for gx in range(0, w, 48):
+        cv2.line(frame, (gx, 0), (gx, h), (30, 20, 12), 1)
+    for gy in range(0, h, 48):
+        cv2.line(frame, (0, gy), (w, gy), (30, 20, 12), 1)
 
-    # Center card
-    cv2.rectangle(frame, (120, 80), (w - 120, h - 80), (28, 35, 48), -1)
-    cv2.rectangle(frame, (120, 80), (w - 120, h - 80), (0, 180, 255), 2)
+    # Center SCADA diagnostic panel
+    cv2.rectangle(frame, (120, 90), (w - 120, h - 90), (32, 18, 11), -1)
+    cv2.rectangle(frame, (120, 90), (w - 120, h - 90), (110, 90, 45), 1)
+    # Top spectrum accent rail on panel (Magenta -> Azure -> Cyan)
+    cv2.line(frame, (120, 90), (480, 90), (255, 28, 217), 3)
+    cv2.line(frame, (480, 90), (840, 90), (255, 168, 24), 3)
+    cv2.line(frame, (840, 90), (w - 120, 90), (200, 230, 44), 3)
 
     # Header
-    cv2.putText(frame, "BAUMER VCXG.2-32C • GIGE MACHINE VISION", (160, 140),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.82, (0, 220, 255), 2, cv2.LINE_AA)
-    cv2.line(frame, (160, 160), (w - 160, 160), (50, 65, 85), 1)
+    cv2.putText(frame, "VISION  |  OPTICAL SENSOR STANDBY", (160, 150),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.78, (200, 230, 44), 2, cv2.LINE_AA)
+    cv2.line(frame, (160, 172), (w - 160, 172), (70, 55, 35), 1)
 
-    # Pulsing search indicator
-    dots = "." * (int(time.time() * 2) % 4 + 1)
-    cv2.putText(frame, f"SEARCHING FOR CAMERA ON NETWORK{dots}", (160, 215),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.72, (255, 255, 255), 2, cv2.LINE_AA)
+    dots = "." * (int(time.monotonic() * 2) % 4 + 1)
+    cv2.putText(frame, f"ACQUIRING CAMERA LINK{dots}", (160, 228),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.68, (240, 245, 250), 2, cv2.LINE_AA)
+    cv2.putText(frame, "GigE Vision Sensor: 169.254.123.85  |  Host Interface: 169.254.1.10", (160, 266),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.50, (175, 165, 148), 1, cv2.LINE_AA)
 
-    cv2.putText(frame, "Target IP: 169.254.123.85 (GigE Vision UDP Port 3956)", (160, 255),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (160, 175, 195), 1, cv2.LINE_AA)
-
-    # Hardware checklist
     checklist = [
-        ("1. CAMERA POWER", "Baumer requires 12V-24V DC on 8-pin plug (or PoE Injector).", (240, 200, 80)),
-        ("2. RJ45 LINK LED", "Ethernet jack on camera MUST show solid/blinking Green LED.", (40, 220, 80)),
-        ("3. MAC ADAPTER", "MacBook Pro requires USB-C to Ethernet adapter in Thunderbolt port.", (240, 140, 80)),
-        ("4. DIAGNOSTIC", error_msg or "Waiting for physical Ethernet carrier / link-local ARP...", (120, 170, 255))
+        ("01  SENSOR POWER", "Verify 12V-24V DC power supply on 8-pin circular connector.", (255, 168, 24)),
+        ("02  ETHERNET LINK", "Confirm green/amber link LED on camera and controller RJ45 ports.", (200, 230, 44)),
+        ("03  LINK STATUS", error_msg or "Waiting for GigE Vision discovery response...", (255, 229, 0)),
     ]
-
-    y_pos = 320
+    y_pos = 340
     for title, desc, col in checklist:
-        cv2.putText(frame, f"• {title}:", (160, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2, cv2.LINE_AA)
-        cv2.putText(frame, desc, (360, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (220, 225, 235), 1, cv2.LINE_AA)
-        y_pos += 46
+        cv2.putText(frame, title, (160, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.52, col, 2, cv2.LINE_AA)
+        cv2.putText(frame, desc, (365, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (220, 228, 238), 1, cv2.LINE_AA)
+        y_pos += 52
 
-    cv2.putText(frame, "Milma Vision AI Engine • Continuous auto-reconnect active", (160, h - 110),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (120, 135, 155), 1, cv2.LINE_AA)
+    cv2.putText(frame, "GOOSE INDUSTRIAL SOLUTIONS PVT LTD  |  AUTO-RECONNECT ACTIVE", (160, h - 122),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.46, (135, 145, 160), 1, cv2.LINE_AA)
     return frame
 
 
