@@ -640,12 +640,14 @@ def video_capture_worker():
 
     webcam_cap = None
     fps_count = 0
-    fps_timer = time.time()
+    fps_timer = time.monotonic()
     current_fps = 0.0
     baumer_last_error = ""
     last_baumer_attempt = 0.0
+    baumer_empty_streak = 0
 
     while True:
+      try:
         frame = None
         is_baumer_standby = False
 
@@ -657,9 +659,10 @@ def video_capture_worker():
                     pass
                 webcam_cap = None
 
-            now_s = time.time()
+            now_s = time.monotonic()
             if baumer_cam is None and (now_s - last_baumer_attempt > 2.0):
                 last_baumer_attempt = now_s
+                cam = None
                 try:
                     print("Connecting to Baumer VCXG.2-32C at 169.254.123.85...")
                     cam = BaumerCamera(camera_ip="169.254.123.85", host_ip="169.254.128.78")
@@ -668,9 +671,15 @@ def video_capture_worker():
                     cam.start_stream()
                     baumer_cam = cam
                     baumer_connected = True
+                    baumer_empty_streak = 0
                     baumer_last_error = ""
                     print("✓ Baumer camera online and streaming.")
                 except Exception as e:
+                    if cam is not None:
+                        try:
+                            cam.disconnect()
+                        except Exception:
+                            pass
                     baumer_last_error = str(e)
                     logger.warning(f"Baumer connection: {e}")
                     baumer_connected = False
@@ -678,6 +687,7 @@ def video_capture_worker():
             if baumer_cam is not None and baumer_connected:
                 raw_frame, info = baumer_cam.get_frame(timeout=0.4)
                 if raw_frame is not None:
+                    baumer_empty_streak = 0
                     # Downsample 3MP (2048x1536) -> 1280x960 BEFORE ISP & YOLO for 2.5x faster Pi 5 FPS
                     rh, rw = raw_frame.shape[:2]
                     if rw > 1280:
@@ -686,7 +696,18 @@ def video_capture_worker():
                         )
                     frame = enhance_lens_frame(raw_frame)
                 else:
-                    time.sleep(0.005)
+                    baumer_empty_streak += 1
+                    if baumer_empty_streak >= 10:
+                        logger.warning("Baumer stream stalled (>4s no frames) — resetting & auto-reconnecting...")
+                        try:
+                            baumer_cam.disconnect()
+                        except Exception:
+                            pass
+                        baumer_cam = None
+                        baumer_connected = False
+                        baumer_empty_streak = 0
+                        baumer_last_error = "Camera power-cycled or link interrupted — reconnecting..."
+                    time.sleep(0.01)
 
             # If not yet streaming from Baumer, show standby diagnostic screen
             if frame is None:
@@ -769,9 +790,9 @@ def video_capture_worker():
                 time.sleep(0.05)
 
         if frame is not None:
-            # FPS Calculation
+            # FPS Calculation (monotonic clock immune to NTP jumps)
             fps_count += 1
-            now = time.time()
+            now = time.monotonic()
             if now - fps_timer >= 1.0:
                 current_fps = round(fps_count / (now - fps_timer), 1)
                 fps_count = 0
@@ -836,6 +857,16 @@ def video_capture_worker():
                     frame_cond.notify_all()
         else:
             time.sleep(0.02)
+      except Exception as loop_err:
+        logger.exception(f"video_capture_worker recovered from error: {loop_err}")
+        if baumer_cam is not None:
+            try:
+                baumer_cam.disconnect()
+            except Exception:
+                pass
+            baumer_cam = None
+            baumer_connected = False
+        time.sleep(1.0)
 
 
 # Launch video worker thread
