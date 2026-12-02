@@ -7,6 +7,7 @@ Baumer GigE Machine Vision Camera + Ultralytics YOLOv8 + Lens ISP Pipeline
 
 import os
 import sys
+import signal
 import time
 import json
 import logging
@@ -57,12 +58,36 @@ else:
 
 print(f"Loading custom Milma YOLO model from: {custom_weights}...")
 if custom_weights.endswith(".hef"):
-    yolo_model = HailoYOLODetector(custom_weights)
-    inference_engine = "HAILO-8L NPU"
+    try:
+        yolo_model = HailoYOLODetector(custom_weights)
+        inference_engine = "HAILO-8L NPU"
+    except Exception as hailo_err:
+        logger.warning(f"Hailo-8L NPU init failed ({hailo_err}); failing over cleanly to NCNN/PyTorch so dashboard stays online!")
+        fallback_weights = "milma_best_ncnn_model" if os.path.isdir("milma_best_ncnn_model") else ("milma_best.pt" if os.path.exists("milma_best.pt") else "yolov8n.pt")
+        yolo_model = YOLO(fallback_weights, task="detect")
+        inference_engine = "NCNN ARM64 (FAILOVER)" if fallback_weights.endswith("_ncnn_model") else "PYTORCH (FAILOVER)"
 else:
     yolo_model = YOLO(custom_weights, task="detect")
     inference_engine = "NCNN ARM64" if custom_weights.endswith("_ncnn_model") else "PYTORCH"
 print(f"✓ Milma YOLO model ready [{inference_engine}] ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
+
+def _graceful_shutdown(signum, frame):
+    """Release Baumer CCP control and Hailo-8L PCIe vDMA cleanly on systemd stop/restart."""
+    logger.info(f"Received signal {signum} — releasing camera & Hailo NPU cleanly...")
+    try:
+        if baumer_cam is not None:
+            baumer_cam.disconnect()
+    except Exception:
+        pass
+    try:
+        if hasattr(yolo_model, "close"):
+            yolo_model.close()
+    except Exception:
+        pass
+    os._exit(0)
+
+signal.signal(signal.SIGTERM, _graceful_shutdown)
+signal.signal(signal.SIGINT, _graceful_shutdown)
 
 # Detection cutoff (tuned for zero duplicate count on shingled pouches)
 confidence_cutoff = 0.38
