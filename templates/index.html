@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Goose Vision HMI • Powered by MEXai | Goose Industrial Solutions Pvt Ltd</title>
+    <title>Vision | Goose Industrial Solutions Pvt Ltd</title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -15,292 +15,264 @@
     <div class="brand-spectrum-rail"></div>
 
     <div class="app-layout">
-        <!-- Industrial HMI Top Bar -->
+        <!-- Industrial HMI Navbar -->
         <header class="app-header">
             <div class="header-left">
                 <div class="brand-lockup">
+                    <h1 class="brand-title">Vision</h1>
                     <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions Pvt Ltd" class="logo goose-brand-logo">
-                    <div class="header-titles">
-                        <div class="title-row">
-                            <h1>GOOSE VISION <span class="title-accent">HMI</span></h1>
-                            <span class="plant-tag">MILMA KOTTAYAM</span>
-                        </div>
-                        <span class="subtitle">Developed by <strong>Goose Industrial Solutions Pvt Ltd</strong></span>
-                    </div>
+                    <span class="brand-sep" aria-hidden="true"></span>
+                    <img src="/static/img/mexai_logo.png" alt="MEXai" class="logo mexai-brand-logo">
                 </div>
 
-                <div class="divider"></div>
-
-                <div class="mexai-powered-badge" title="Powered by MEXai Edge Vision Intelligence">
-                    <span class="powered-label">POWERED BY</span>
-                    <img src="/static/img/mexai_logo.png" alt="MEXai" class="mexai-logo">
-                    <span class="mexai-wordmark">MEX<span class="mexai-ai">ai</span></span>
-                </div>
+                <!-- Primary Navigation Tabs -->
+                <nav class="nav-tabs" aria-label="Dashboard views">
+                    <button id="btnNavMonitor" class="nav-tab active" data-view="monitor">Live Monitor</button>
+                    <button id="btnNavOptions" class="nav-tab" data-view="options">Options</button>
+                </nav>
             </div>
 
             <div class="header-right">
-                <!-- Source Switcher -->
-                <div class="source-toggle-group">
-                    <button id="btnSrcBaumer" class="btn-source active">📷 Baumer GigE</button>
-                    <button id="btnSrcWebcam" class="btn-source">💻 Camera</button>
-                    <button id="btnSrcSim" class="btn-source">Test Feed</button>
-                </div>
-
-                <!-- Detection Engine Quick Toggles -->
+                <!-- Quick Detection Toggles -->
                 <div class="detection-toggle-group">
-                    <button id="btnQuickTogglePouches" class="btn-quick-toggle active" title="Toggle Pouch Detection & Count">🥛 Pouches: ON</button>
-                    <button id="btnQuickToggleCrates" class="btn-quick-toggle active" title="Toggle Crate Detection & Count">📦 Crates: ON</button>
+                    <button id="btnQuickTogglePouches" class="btn-quick-toggle active" title="Toggle Pouch Detection & Count">Pouches: ON</button>
+                    <button id="btnQuickToggleCrates" class="btn-quick-toggle active" title="Toggle Crate Detection & Count">Crates: ON</button>
                 </div>
 
-                <!-- Camera Status Pill -->
+                <!-- Camera Link Status -->
                 <div class="status-pill" id="camStatusPill">
                     <span class="status-dot"></span>
-                    <span id="camStatusText">Connecting...</span>
+                    <span id="camStatusText">CONNECTING</span>
                 </div>
 
                 <div class="clock-display" id="clockDisplay">--:--:--</div>
             </div>
         </header>
 
-        <!-- Main Industrial Control Room Workspace -->
+        <!-- Main Non-Scrolling Industrial Viewport -->
         <main class="main-content">
-            <!-- 2-Column HMI Grid: Left = Live Vision Feed & Tuning | Right = Live Counters & Audit -->
-            <div class="hmi-grid">
-                <!-- LEFT: Hero Camera Viewport Card -->
-                <section class="camera-card">
-                    <div class="camera-header">
-                        <div class="camera-info">
-                            <span class="live-indicator"><span class="live-dot"></span> LIVE STREAM</span>
-                            <h2 id="cameraTitle">Overhead Machine Vision Stream: Baumer VCXG.2-32C</h2>
+            <!-- ============================================================
+                 VIEW 1: LIVE MONITOR (Zero-Scroll Full-Viewport HMI)
+                 ============================================================ -->
+            <div id="viewMonitor" class="view-pane active">
+                <div class="hmi-grid">
+                    <!-- LEFT: Pure Full-Height Machine Vision Viewport -->
+                    <section class="camera-card">
+                        <div class="video-wrapper">
+                            <img id="liveVideoFeed" src="/video_feed" alt="Live Camera Feed" class="video-feed">
+                            <div class="hud-corner hud-tl"></div>
+                            <div class="hud-corner hud-tr"></div>
+                            <div class="hud-corner hud-bl"></div>
+                            <div class="hud-corner hud-br"></div>
+                            <div class="video-crosshair"></div>
                         </div>
-                        <div class="camera-telemetry">
-                            <span id="telemetryEngine" class="engine-badge">⚡ AI ENGINE</span>
-                            <span class="pipe">|</span>
-                            <span id="telemetryFps" class="telem-metric">-- FPS</span>
-                            <span class="pipe">|</span>
-                            <span id="telemetryExp" class="telem-metric">Exp: 30.0 ms</span>
-                        </div>
-                    </div>
+                    </section>
 
-                    <!-- Main Video Stream with Industrial HUD Brackets -->
-                    <div class="video-wrapper">
-                        <img id="liveVideoFeed" src="/video_feed" alt="Live Baumer Camera Stream" class="video-feed">
-                        <div class="hud-corner hud-tl"></div>
-                        <div class="hud-corner hud-tr"></div>
-                        <div class="hud-corner hud-bl"></div>
-                        <div class="hud-corner hud-br"></div>
-                        <div class="video-crosshair"></div>
-                    </div>
+                    <!-- RIGHT: Live Production Telemetry Rail -->
+                    <aside class="telemetry-rail">
+                        <!-- Quality Audit Status -->
+                        <section class="panel-card audit-verdict-card">
+                            <div class="panel-kicker">CONVEYOR QUALITY AUDIT</div>
+                            <div class="verdict-display">
+                                <span class="kpi-value badge-pass" id="crateAuditBadge">NOMINAL (20/20)</span>
+                            </div>
+                        </section>
 
-                    <!-- Lens & Sensor Calibration Ribbon -->
-                    <div class="lens-ribbon">
-                        <div class="lens-ribbon-title">
-                            <span>⚙️ OPTICAL &amp; SENSOR CALIBRATION</span>
-                            <span class="ribbon-hint">Real-time Baumer GigE + MEXai ISP</span>
+                        <!-- 2x2 High-Contrast Counter Readouts -->
+                        <section class="kpi-grid-2x2">
+                            <div class="kpi-tile kpi-hero-goose">
+                                <span class="kpi-label">CRATES CROSSED</span>
+                                <span class="kpi-big font-mono text-goose" id="cratesCrossedCount">0</span>
+                                <span class="kpi-sub">Tripwire verified</span>
+                            </div>
+
+                            <div class="kpi-tile kpi-hero-mexai">
+                                <span class="kpi-label">POUCHES CROSSED</span>
+                                <span class="kpi-big font-mono text-mexai" id="tripwireCrossedCount">0</span>
+                                <span class="kpi-sub">Tripwire verified</span>
+                            </div>
+
+                            <div class="kpi-tile">
+                                <span class="kpi-label">POUCHES IN CRATE</span>
+                                <span class="kpi-med font-mono text-cyan" id="cratePouchesCount">0 / 20</span>
+                                <span class="kpi-sub">Current frame</span>
+                            </div>
+
+                            <div class="kpi-tile">
+                                <span class="kpi-label">CRATES IN VIEW</span>
+                                <div class="kpi-dual-row">
+                                    <span class="kpi-med font-mono text-aqua" id="cratesInViewCount">0</span>
+                                    <span class="tracks-pill">TRACKS: <strong id="activeTracksCount" class="font-mono">0</strong></span>
+                                </div>
+                                <span class="kpi-sub">Active tracks</span>
+                            </div>
+                        </section>
+
+                        <!-- Active Color Mix -->
+                        <section class="panel-card color-breakdown-card">
+                            <div class="panel-header-compact">
+                                <h4>ACTIVE COLOR MIX</h4>
+                                <span class="panel-meta" id="totalObjectsBadge">0 Objects</span>
+                            </div>
+                            <div class="color-palette-grid" id="colorPaletteGrid">
+                                <span class="empty-palette">Awaiting detections...</span>
+                            </div>
+                        </section>
+
+                        <!-- Shift Quick Summary & Operator Actions -->
+                        <section class="panel-card quick-shift-card">
+                            <div class="panel-header-compact">
+                                <h4>SHIFT ACTIONS</h4>
+                                <span class="wal-tag">SQLITE WAL</span>
+                            </div>
+                            <div class="quick-actions-grid">
+                                <button id="btnResetTripwire" class="btn btn-secondary" title="Archive Current Shift & Start New Shift">New Shift</button>
+                                <button id="btnExportCsv" class="btn btn-export-csv" title="Download Current Shift CSV Report">Export CSV</button>
+                                <button id="btnSnapshot" class="btn btn-secondary" title="Save Frame Snapshot">Capture</button>
+                                <button id="btnFullscreen" class="btn btn-secondary" title="Toggle Fullscreen Video">Fullscreen</button>
+                            </div>
+                        </section>
+                    </aside>
+                </div>
+            </div>
+
+            <!-- ============================================================
+                 VIEW 2: OPTIONS (Calibration, Detections & Shift Reports)
+                 ============================================================ -->
+            <div id="viewOptions" class="view-pane">
+                <div class="options-grid">
+                    <!-- Top Left: Optical & Sensor Calibration -->
+                    <section class="panel-card options-calibration-card">
+                        <div class="panel-header-compact">
+                            <h4>OPTICAL &amp; SENSOR CALIBRATION</h4>
+                            <div class="options-meta-pills font-mono">
+                                <span id="telemetryFps">-- FPS</span>
+                                <span class="meta-dot"></span>
+                                <span id="telemetryExp">Exp: 30.0 ms</span>
+                            </div>
                         </div>
 
                         <div class="ribbon-controls-grid">
-                            <!-- Exposure Slider -->
                             <div class="ribbon-item">
-                                <label for="exposureRange">Exposure <span id="exposureVal" class="font-mono val-cyan">30</span> <span class="unit">ms</span></label>
+                                <label for="exposureRange">Exposure <span class="font-mono val-cyan"><span id="exposureVal">30</span> ms</span></label>
                                 <input type="range" id="exposureRange" min="5" max="80" value="30" step="5" class="range-slider">
                             </div>
 
-                            <!-- Brightness Slider -->
                             <div class="ribbon-item">
                                 <label for="brightnessRange">Brightness <span id="brightnessVal" class="font-mono val-cyan">+5</span></label>
                                 <input type="range" id="brightnessRange" min="-30" max="40" value="5" step="2" class="range-slider">
                             </div>
 
-                            <!-- Contrast Slider -->
                             <div class="ribbon-item">
-                                <label for="contrastRange">Contrast <span id="contrastVal" class="font-mono val-cyan">1.18</span><span class="unit">x</span></label>
+                                <label for="contrastRange">Contrast <span class="font-mono val-cyan"><span id="contrastVal">1.18</span>x</span></label>
                                 <input type="range" id="contrastRange" min="0.7" max="1.8" value="1.18" step="0.05" class="range-slider">
                             </div>
 
-                            <!-- Saturation / Vibrancy Slider -->
                             <div class="ribbon-item">
-                                <label for="saturationRange">Saturation <span id="saturationVal" class="font-mono val-cyan">1.35</span><span class="unit">x</span></label>
+                                <label for="saturationRange">Saturation <span class="font-mono val-cyan"><span id="saturationVal">1.35</span>x</span></label>
                                 <input type="range" id="saturationRange" min="0.5" max="2.4" value="1.35" step="0.05" class="range-slider">
                             </div>
 
-                            <!-- YOLO Confidence Threshold -->
                             <div class="ribbon-item">
-                                <label for="confRange">AI Confidence <span id="confVal" class="font-mono val-magenta">38</span><span class="unit">%</span></label>
+                                <label for="confRange">AI Confidence <span class="font-mono val-magenta"><span id="confVal">38</span>%</span></label>
                                 <input type="range" id="confRange" min="15" max="75" value="38" step="1" class="range-slider slider-mexai">
                             </div>
 
-                            <!-- Auto White Balance Toggle -->
                             <div class="ribbon-item toggle-item">
                                 <label for="awbToggle">Auto White Balance</label>
                                 <button id="awbToggle" class="btn-toggle active">ON</button>
                             </div>
                         </div>
 
-                        <div class="ribbon-action-buttons">
-                            <button id="btnTogglePouches" class="btn btn-detection btn-pouch active" title="Toggle Pouch Detection & Tripwire Count">
-                                <span>🥛 Pouches: ON</span>
-                            </button>
-                            <button id="btnToggleCrates" class="btn btn-detection btn-crate active" title="Toggle Crate Detection & Tripwire Count">
-                                <span>📦 Crates: ON</span>
-                            </button>
-                            <button id="btnToggleRoi" class="btn btn-secondary active" title="Toggle Conveyor ROI Inspection Boundary">
-                                <span>🎯 Conveyor ROI [ON]</span>
-                            </button>
-                            <button id="btnResetTripwire" class="btn btn-secondary" title="Archive Current Shift & Start New Shift">
-                                <span>📋 New Shift</span>
-                            </button>
-                            <button id="btnExportCsv" class="btn btn-export-csv" title="Download Current Shift CSV Report for Supervisors">
-                                <span>📊 Export Shift CSV</span>
-                            </button>
-                            <button id="btnResetLens" class="btn btn-secondary" title="Reset Lens Settings to Defaults">
-                                <span>↺ Reset Lens</span>
-                            </button>
-                            <button id="btnSnapshot" class="btn btn-secondary" title="Download High-Res Snapshot">
-                                <span>📸 Capture</span>
-                            </button>
-                            <button id="btnFullscreen" class="btn btn-secondary" title="Toggle Fullscreen">
-                                <span>⛶ Fullscreen</span>
-                            </button>
-                        </div>
-                    </div>
-                </section>
-
-                <!-- RIGHT: Industrial Production Telemetry Column -->
-                <aside class="telemetry-rail">
-                    <!-- Crate Quality Audit Banner -->
-                    <section class="panel-card audit-verdict-card">
-                        <div class="panel-kicker">CONVEYOR QUALITY AUDIT</div>
-                        <div class="verdict-display">
-                            <span class="kpi-value badge-pass" id="crateAuditBadge">NOMINAL (20/20)</span>
+                        <div class="options-action-row">
+                            <button id="btnTogglePouches" class="btn btn-detection btn-pouch active"><span>Pouches: ON</span></button>
+                            <button id="btnToggleCrates" class="btn btn-detection btn-crate active"><span>Crates: ON</span></button>
+                            <button id="btnToggleRoi" class="btn btn-secondary active"><span>Conveyor ROI: ON</span></button>
+                            <button id="btnResetLens" class="btn btn-secondary"><span>Reset Defaults</span></button>
                         </div>
                     </section>
 
-                    <!-- Primary Tripwire Counters (High Visibility Digital Readouts) -->
-                    <section class="kpi-grid-2x2">
-                        <div class="kpi-tile kpi-hero-goose">
-                            <span class="kpi-label">CRATES CROSSED</span>
-                            <span class="kpi-big font-mono text-goose" id="cratesCrossedCount">0</span>
-                            <span class="kpi-sub">Tripwire verified</span>
-                        </div>
-
-                        <div class="kpi-tile kpi-hero-mexai">
-                            <span class="kpi-label">POUCHES CROSSED</span>
-                            <span class="kpi-big font-mono text-mexai" id="tripwireCrossedCount">0</span>
-                            <span class="kpi-sub">Tripwire verified</span>
-                        </div>
-
-                        <div class="kpi-tile">
-                            <span class="kpi-label">POUCHES IN CRATE</span>
-                            <span class="kpi-med font-mono text-cyan" id="cratePouchesCount">0 / 20</span>
-                            <span class="kpi-sub">Current frame audit</span>
-                        </div>
-
-                        <div class="kpi-tile">
-                            <span class="kpi-label">CRATES IN VIEW</span>
-                            <div class="kpi-dual-row">
-                                <span class="kpi-med font-mono text-aqua" id="cratesInViewCount">0</span>
-                                <span class="tracks-pill">TRACKS: <strong id="activeTracksCount" class="font-mono">0</strong></span>
-                            </div>
-                            <span class="kpi-sub">Active ByteTrack IDs</span>
-                        </div>
-                    </section>
-
-                    <!-- Active Color Distribution -->
-                    <section class="panel-card color-breakdown-card">
+                    <!-- Top Right: Live Detections Inspector -->
+                    <section class="panel-card options-detections-card">
                         <div class="panel-header-compact">
-                            <h4>ACTIVE COLOR MIX</h4>
-                            <span class="panel-meta">Live frame</span>
-                        </div>
-                        <div class="color-palette-grid" id="colorPaletteGrid">
-                            <span class="empty-palette">Awaiting detections...</span>
-                        </div>
-                    </section>
-
-                    <!-- Detected Objects Deck -->
-                    <section class="panel-card objects-deck-card">
-                        <div class="panel-header-compact">
-                            <h4>LIVE DETECTIONS</h4>
-                            <span class="deck-counter" id="totalObjectsBadge">0 Objects</span>
+                            <h4>LIVE OBJECT DETECTIONS</h4>
+                            <span class="panel-meta">Real-time frame classifications</span>
                         </div>
                         <div class="detected-chips-container" id="detectedChipsContainer">
                             <span class="empty-state">Awaiting crates or milk pouches on conveyor...</span>
                         </div>
                     </section>
-                </aside>
+
+                    <!-- Bottom Full-Width: Persistent Shift Production Log -->
+                    <section class="panel-card shift-log-card">
+                        <div class="shift-header">
+                            <div class="shift-title-group">
+                                <div class="shift-title-row">
+                                    <h4>SHIFT PRODUCTION LOG &amp; REPORTS</h4>
+                                    <span class="shift-wal-badge">POWER-CUT PROTECTED</span>
+                                </div>
+                                <span class="subtitle" id="activeShiftMeta">Active Shift: Loading...</span>
+                            </div>
+                            <div class="shift-header-actions">
+                                <a href="/api/shift/export.csv" class="btn btn-export-csv" id="btnExportActiveShiftLink">Current Shift CSV</a>
+                                <a href="/api/shift/export.csv?scope=all" class="btn btn-secondary">All Shifts CSV</a>
+                            </div>
+                        </div>
+
+                        <div class="shift-kpi-strip">
+                            <div class="shift-stat">
+                                <span class="shift-stat-label">SHIFT CRATES</span>
+                                <span class="shift-stat-val font-mono text-goose" id="shiftTotalCrates">0</span>
+                            </div>
+                            <div class="shift-stat">
+                                <span class="shift-stat-label">SHIFT POUCHES</span>
+                                <span class="shift-stat-val font-mono text-mexai" id="shiftTotalPouches">0</span>
+                            </div>
+                            <div class="shift-stat">
+                                <span class="shift-stat-label">GREEN POUCHES</span>
+                                <span class="shift-stat-val font-mono" style="color:#2ce6c8" id="shiftGreenPouches">0</span>
+                            </div>
+                            <div class="shift-stat">
+                                <span class="shift-stat-label">ORANGE POUCHES</span>
+                                <span class="shift-stat-val font-mono" style="color:#fb923c" id="shiftOrangePouches">0</span>
+                            </div>
+                            <div class="shift-stat">
+                                <span class="shift-stat-label">PURPLE POUCHES</span>
+                                <span class="shift-stat-val font-mono" style="color:#d946ef" id="shiftPurplePouches">0</span>
+                            </div>
+                        </div>
+
+                        <div class="shift-table-wrap">
+                            <table class="shift-history-table">
+                                <thead>
+                                    <tr>
+                                        <th>Shift Code</th>
+                                        <th>Started</th>
+                                        <th>Ended</th>
+                                        <th>Crates</th>
+                                        <th>Pouches</th>
+                                        <th>Green / Orange / Purple</th>
+                                        <th>Report</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="shiftHistoryBody">
+                                    <tr><td colspan="7" class="empty-state">Loading shift history...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
             </div>
-
-            <!-- Persistent Shift Production Log (SQLite Power-Cut Safe) -->
-            <section class="shift-log-card">
-                <div class="shift-header">
-                    <div class="shift-title-group">
-                        <span class="shift-wal-badge">💾 SQLITE WAL • POWER-CUT PROTECTED</span>
-                        <h4>Shift Production Log &amp; Supervisor Reports</h4>
-                        <span class="subtitle" id="activeShiftMeta">Active Shift: Loading...</span>
-                    </div>
-                    <div class="shift-header-actions">
-                        <a href="/api/shift/export.csv" class="btn btn-export-csv" id="btnExportActiveShiftLink">📊 Current Shift CSV</a>
-                        <a href="/api/shift/export.csv?scope=all" class="btn btn-secondary">📁 Export All Shifts CSV</a>
-                    </div>
-                </div>
-
-                <div class="shift-kpi-strip">
-                    <div class="shift-stat">
-                        <span class="shift-stat-label">SHIFT CRATES</span>
-                        <span class="shift-stat-val font-mono text-goose" id="shiftTotalCrates">0</span>
-                    </div>
-                    <div class="shift-stat">
-                        <span class="shift-stat-label">SHIFT POUCHES</span>
-                        <span class="shift-stat-val font-mono text-mexai" id="shiftTotalPouches">0</span>
-                    </div>
-                    <div class="shift-stat">
-                        <span class="shift-stat-label">GREEN POUCHES</span>
-                        <span class="shift-stat-val font-mono" style="color:#2ce6c8" id="shiftGreenPouches">0</span>
-                    </div>
-                    <div class="shift-stat">
-                        <span class="shift-stat-label">ORANGE POUCHES</span>
-                        <span class="shift-stat-val font-mono" style="color:#fb923c" id="shiftOrangePouches">0</span>
-                    </div>
-                    <div class="shift-stat">
-                        <span class="shift-stat-label">PURPLE POUCHES</span>
-                        <span class="shift-stat-val font-mono" style="color:#d946ef" id="shiftPurplePouches">0</span>
-                    </div>
-                </div>
-
-                <div class="shift-table-wrap">
-                    <table class="shift-history-table">
-                        <thead>
-                            <tr>
-                                <th>Shift Code</th>
-                                <th>Started</th>
-                                <th>Ended</th>
-                                <th>Crates</th>
-                                <th>Pouches</th>
-                                <th>Green / Orange / Purple</th>
-                                <th>Report</th>
-                            </tr>
-                        </thead>
-                        <tbody id="shiftHistoryBody">
-                            <tr><td colspan="7" class="empty-state">Loading shift history...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </section>
         </main>
 
-        <!-- Branded Industrial Footer -->
+        <!-- Clean Industrial Footer -->
         <footer class="app-footer">
             <div class="footer-left">
-                <img src="/static/img/goose_brand_logo.png" alt="Goose" class="footer-logo">
+                <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions" class="footer-logo">
                 <span>Developed by <strong>Goose Industrial Solutions Pvt Ltd</strong></span>
             </div>
-            <div class="footer-center font-mono">
-                MILMA KOTTAYAM DAIRY • EDGE VISION APPLIANCE (PI 5 + HAILO-8L 13 TOPS)
-            </div>
-            <div class="footer-right">
-                <span>Powered by</span>
-                <img src="/static/img/mexai_logo.png" alt="MEXai" class="footer-mexai-logo">
-                <strong class="mexai-footer-text">MEXai</strong>
+            <div class="footer-right font-mono">
+                MILMA KOTTAYAM DAIRY • INDUSTRIAL VISION SYSTEM
             </div>
         </footer>
     </div>
