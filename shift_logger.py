@@ -292,6 +292,26 @@ class ShiftLogger:
             row = conn.execute("SELECT * FROM shifts WHERE id = ?", (self.active_shift_id,)).fetchone()
             return dict(row)
 
+    def reset_all_data(self) -> Dict[str, Any]:
+        """Wipe all shift history, crate audits, and crossing events and start fresh from Shift #1 / CRATE-0001."""
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                DELETE FROM crate_audits;
+                DELETE FROM crossing_events;
+                DELETE FROM shifts;
+                DELETE FROM sqlite_sequence WHERE name IN ('shifts', 'crossing_events', 'crate_audits');
+                """
+            )
+            cur = conn.execute(
+                "INSERT INTO shifts (shift_code, started_at) VALUES (?, ?)",
+                (self._generate_shift_code(), now_iso),
+            )
+            self.active_shift_id = int(cur.lastrowid)
+            row = conn.execute("SELECT * FROM shifts WHERE id = ?", (self.active_shift_id,)).fetchone()
+            return dict(row)
+
     def get_recent_shifts(self, limit: int = 12) -> List[Dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
@@ -581,7 +601,7 @@ class ShiftLogger:
             Paragraph("VISION  |  CRATE PRODUCTION AUDIT REPORT", title_style),
             Paragraph("Developed by Goose Industrial Solutions Pvt Ltd  •  Milma Kottayam Dairy", sub_style),
         ]
-        right_block = [Paragraph("POWERED BY MEXai", powered_style)]
+        right_block = [Paragraph("POWERED BY", powered_style)]
         if mexai_img:
             right_block.append(Spacer(1, 2))
             right_block.append(mexai_img)
@@ -759,7 +779,7 @@ class ShiftLogger:
             canvas.drawString(
                 14 * mm,
                 9 * mm,
-                "Developed by Goose Industrial Solutions Pvt Ltd  |  Powered by MEXai  |  Milma Kottayam Dairy",
+                "Developed by Goose Industrial Solutions Pvt Ltd  |  Milma Kottayam Dairy",
             )
             canvas.drawRightString(A4[0] - 14 * mm, 9 * mm, f"Page {doc_obj.page}")
             canvas.restoreState()

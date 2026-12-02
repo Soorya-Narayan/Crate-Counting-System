@@ -804,6 +804,22 @@ html, body {
     color: var(--status-fail);
 }
 
+.btn-span-full {
+    grid-column: 1 / -1;
+}
+
+.btn-danger {
+    background: rgba(255, 77, 109, 0.14);
+    color: #fb7185;
+    border-color: rgba(255, 77, 109, 0.45);
+}
+
+.btn-danger:hover {
+    background: rgba(255, 77, 109, 0.28);
+    border-color: var(--status-fail);
+    box-shadow: 0 0 12px rgba(255, 77, 109, 0.3);
+}
+
 .btn-export-pdf {
     background: linear-gradient(135deg, rgba(217, 28, 255, 0.22) 0%, rgba(20, 72, 255, 0.24) 100%);
     color: #f0abfc;

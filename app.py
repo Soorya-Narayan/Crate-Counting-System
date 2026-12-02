@@ -1149,6 +1149,28 @@ def reset_tripwire():
     })
 
 
+@app.route('/api/shift/reset_all', methods=['POST'])
+def reset_all_shift_data():
+    """Completely clears all shift logs, crate audits, and live screen counters to start fresh."""
+    global tracker_state
+    fresh_shift = shift_logger.reset_all_data()
+    tracker_state["total_counted_pouches"] = 0
+    tracker_state["total_counted_crates"] = 0
+    tracker_state["current_crate_pouches"] = 0
+    tracker_state["current_crates_count"] = 0
+    tracker_state["counted_track_ids"].clear()
+    tracker_state["counted_crate_track_ids"].clear()
+    tracker_state["track_prev_positions"].clear()
+    tracker_state["crate_pouch_peaks"].clear()
+    tracker_state["last_audit_status"] = "EMPTY CONVEYOR / TRAY"
+    tracker_state["last_audit_class"] = "badge-warn"
+    return jsonify({
+        "total_counted_pouches": 0,
+        "total_counted_crates": 0,
+        "active_shift": fresh_shift,
+    })
+
+
 @app.route('/api/shift/summary')
 def get_shift_summary():
     """Returns active shift totals, per-crate audits, and recent shift history from SQLite."""

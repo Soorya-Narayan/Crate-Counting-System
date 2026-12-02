@@ -54,6 +54,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnQuickToggleCrates = document.getElementById('btnQuickToggleCrates');
     const btnToggleRoi = document.getElementById('btnToggleRoi');
     const btnResetTripwire = document.getElementById('btnResetTripwire');
+    const btnResetAll = document.getElementById('btnResetAll');
+    const btnResetAllOptions = document.getElementById('btnResetAllOptions');
     const btnExportPdf = document.getElementById('btnExportPdf');
     const btnExportCsv = document.getElementById('btnExportCsv');
     const btnResetLens = document.getElementById('btnResetLens');
@@ -452,6 +454,22 @@ document.addEventListener('DOMContentLoaded', () => {
             fetchShiftHistory();
         });
     }
+
+    async function handleResetAll() {
+        if (!confirm('Reset all counters and clear all shift & crate history to start over from zero?')) {
+            return;
+        }
+        await fetch('/api/shift/reset_all', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        });
+        fetchStatus();
+        fetchShiftHistory();
+    }
+
+    if (btnResetAll) btnResetAll.addEventListener('click', handleResetAll);
+    if (btnResetAllOptions) btnResetAllOptions.addEventListener('click', handleResetAll);
 
     if (btnExportPdf) {
         btnExportPdf.addEventListener('click', () => {
