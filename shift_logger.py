@@ -476,6 +476,7 @@ class ShiftLogger:
         shift_id: Optional[int] = None,
         goose_logo_path: str = "static/img/goose_brand_logo.png",
         mexai_logo_path: str = "static/img/mexai_logo.png",
+        client_logo_path: str = "static/img/milma_client_logo.png",
     ) -> bytes:
         """
         Generate an executive industrial PDF report classified per crate
@@ -634,26 +635,31 @@ class ShiftLogger:
         story.append(header_tbl)
         story.append(Spacer(1, 5 * mm))
 
-        # 2. Shift Metadata Strip
+        # 2. Client & Shift Metadata Strip (with Milma Client Logo)
+        client_img = _fit_logo(client_logo_path, max_h=11 * mm, max_w=20 * mm)
         gen_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         meta_tbl = Table(
             [
                 [
-                    Paragraph(f"<b>Shift Code:</b> {shift_dict['shift_code']}", cell_style),
-                    Paragraph(f"<b>Started:</b> {(shift_dict['started_at'] or '--').replace('T', ' ')}", cell_style),
-                ],
-                [
-                    Paragraph(f"<b>Ended:</b> {(shift_dict['ended_at'] or 'ACTIVE').replace('T', ' ')}", cell_style),
-                    Paragraph(f"<b>Report Generated:</b> {gen_time}", cell_style),
+                    client_img,
+                    Paragraph(f"<b>Client:</b> Milma Kottayam Dairy<br/><b>Shift Code:</b> {shift_dict['shift_code']}", cell_style),
+                    Paragraph(
+                        f"<b>Started:</b> {(shift_dict['started_at'] or '--').replace('T', ' ')}<br/>"
+                        f"<b>Ended:</b> {(shift_dict['ended_at'] or 'ACTIVE').replace('T', ' ')}  |  <b>Generated:</b> {gen_time}",
+                        cell_style,
+                    ),
                 ],
             ],
-            colWidths=[usable_w * 0.52, usable_w * 0.48],
+            colWidths=[24 * mm, (usable_w - 24 * mm) * 0.44, (usable_w - 24 * mm) * 0.56],
         )
         meta_tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), C_ROW_ALT),
             ("BOX", (0, 0), (-1, -1), 0.75, C_BORDER),
             ("INNERGRID", (0, 0), (-1, -1), 0.4, C_BORDER),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("ALIGN", (0, 0), (0, 0), "CENTER"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 7),
             ("TOPPADDING", (0, 0), (-1, -1), 5),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
         ]))

@@ -173,6 +173,32 @@ html, body {
     box-shadow: 0 0 12px rgba(24, 168, 255, 0.4);
 }
 
+/* Client Emblem Pill */
+.client-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 10px;
+    border-radius: 6px;
+    background: rgba(24, 168, 255, 0.08);
+    border: 1px solid rgba(24, 168, 255, 0.25);
+}
+
+.client-label {
+    font-family: var(--font-mono);
+    font-size: 0.58rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+}
+
+.client-logo {
+    height: 24px;
+    width: auto;
+    object-fit: contain;
+    filter: drop-shadow(0 0 6px rgba(24, 168, 255, 0.25));
+}
+
 .header-right {
     display: flex;
     align-items: center;
@@ -1021,9 +1047,18 @@ html, body {
 }
 
 .footer-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     font-size: 0.66rem;
     color: var(--text-muted);
     letter-spacing: 0.07em;
+}
+
+.footer-client-logo {
+    height: 18px;
+    width: auto;
+    object-fit: contain;
 }
 
 /* Compact screens fallback */

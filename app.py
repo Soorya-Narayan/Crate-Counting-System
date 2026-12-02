@@ -1186,6 +1186,7 @@ def export_shift_pdf():
         shift_id=shift_id,
         goose_logo_path=os.path.join(app.root_path, "static", "img", "goose_brand_logo.png"),
         mexai_logo_path=os.path.join(app.root_path, "static", "img", "mexai_logo.png"),
+        client_logo_path=os.path.join(app.root_path, "static", "img", "milma_client_logo.png"),
     )
     ts = time.strftime("%Y%m%d_%H%M%S")
     fname = f"vision_crate_audit_{ts}.pdf"
