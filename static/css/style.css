@@ -1002,7 +1002,7 @@ html, body {
 }
 
 /* ==========================================================================
-   CLEAN INDUSTRIAL FOOTER (Goose Only, No MEXai at End)
+   CLEAN INDUSTRIAL FOOTER
    ========================================================================== */
 .app-footer {
     display: flex;
@@ -1025,6 +1025,24 @@ html, body {
 .footer-logo {
     height: 18px;
     width: auto;
+}
+
+.footer-divider {
+    width: 1px;
+    height: 14px;
+    background: var(--border-subtle);
+    margin: 0 2px;
+}
+
+.footer-powered {
+    color: var(--text-muted);
+}
+
+.footer-mexai-logo {
+    height: 16px;
+    width: auto;
+    object-fit: contain;
+    filter: drop-shadow(0 0 6px rgba(217, 28, 255, 0.35));
 }
 
 .footer-right {
