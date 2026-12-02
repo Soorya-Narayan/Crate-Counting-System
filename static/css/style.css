@@ -804,6 +804,17 @@ html, body {
     color: var(--status-fail);
 }
 
+.btn-export-pdf {
+    background: linear-gradient(135deg, rgba(217, 28, 255, 0.22) 0%, rgba(20, 72, 255, 0.24) 100%);
+    color: #f0abfc;
+    border-color: rgba(217, 28, 255, 0.55);
+}
+
+.btn-export-pdf:hover {
+    background: linear-gradient(135deg, rgba(217, 28, 255, 0.35) 0%, rgba(20, 72, 255, 0.36) 100%);
+    box-shadow: 0 0 12px rgba(217, 28, 255, 0.35);
+}
+
 .btn-export-csv {
     background: linear-gradient(135deg, rgba(24, 168, 255, 0.22) 0%, rgba(44, 230, 200, 0.22) 100%);
     color: var(--goose-aqua);
@@ -927,6 +938,24 @@ html, body {
     font-size: 0.66rem;
     text-transform: uppercase;
     letter-spacing: 0.06em;
+}
+
+.report-links {
+    display: flex;
+    gap: 6px;
+}
+
+.btn-pdf-mini {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-decoration: none;
+    background: rgba(217, 28, 255, 0.16);
+    border: 1px solid rgba(217, 28, 255, 0.5);
+    color: #f0abfc;
 }
 
 .btn-csv-mini {

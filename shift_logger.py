@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Power-Cut Safe SQLite Shift Logger & CSV Report Generator
-=========================================================
-Client: Milma Kottayam Dairy | Goose Industrial Solutions
+Power-Cut Safe SQLite Shift Logger, Per-Crate Auditor & CSV/PDF Report Generator
+================================================================================
+Developed by: Goose Industrial Solutions Pvt Ltd | Powered by MEXai
+Client: Milma Kottayam Dairy
 
-Persists shift counts and individual pouch/crate crossing events using SQLite
-in WAL (Write-Ahead Logging) mode so sudden factory power outages never wipe
-shift totals.
+Persists shift totals, individual crate audit records (CRATE-0001, CRATE-0002, ...)
+with pouch counts and fill classification (FILLED / UNDERFILLED / OVERFILLED / EMPTY),
+and generates branded CSV & PDF supervisor reports with Goose & MEXai logos.
 """
 
 import csv
@@ -16,6 +17,20 @@ import sqlite3
 import threading
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
+
+EXPECTED_POUCHES_DEFAULT = int(os.environ.get("EXPECTED_POUCHES_PER_CRATE", "20"))
+
+
+def classify_crate_fill(pouch_count: int, expected: int = EXPECTED_POUCHES_DEFAULT) -> str:
+    """Classify crate fill status: EMPTY, UNDERFILLED, FILLED, or OVERFILLED."""
+    if pouch_count <= 0:
+        return "EMPTY"
+    if pouch_count < expected:
+        return "UNDERFILLED"
+    if pouch_count == expected:
+        return "FILLED"
+    return "OVERFILLED"
 
 
 class ShiftLogger:
@@ -67,8 +82,28 @@ class ShiftLogger:
                     FOREIGN KEY (shift_id) REFERENCES shifts(id)
                 );
 
+                CREATE TABLE IF NOT EXISTS crate_audits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    shift_id INTEGER NOT NULL,
+                    crate_seq INTEGER NOT NULL,
+                    crate_code TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    crate_type TEXT NOT NULL,
+                    pouch_count INTEGER NOT NULL DEFAULT 0,
+                    expected_pouches INTEGER NOT NULL DEFAULT 20,
+                    fill_status TEXT NOT NULL,
+                    pouch_green INTEGER NOT NULL DEFAULT 0,
+                    pouch_orange INTEGER NOT NULL DEFAULT 0,
+                    pouch_purple INTEGER NOT NULL DEFAULT 0,
+                    track_id INTEGER,
+                    confidence REAL,
+                    FOREIGN KEY (shift_id) REFERENCES shifts(id)
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_events_shift_id
                     ON crossing_events(shift_id);
+                CREATE INDEX IF NOT EXISTS idx_crate_audits_shift_id
+                    ON crate_audits(shift_id);
                 """
             )
 
@@ -113,7 +148,7 @@ class ShiftLogger:
         confidence: float = 0.0,
         audit_status: str = "",
     ) -> None:
-        """Atomically record a pouch or crate crossing and increment shift counters."""
+        """Record a pouch crossing event and update shift pouch counters."""
         now_iso = datetime.now().isoformat(timespec="seconds")
         col_updates = []
         if event_type == "pouch":
@@ -133,6 +168,7 @@ class ShiftLogger:
             elif "OVERFILLED" in audit_status:
                 col_updates.append("overfilled_alerts = overfilled_alerts + 1")
 
+        conf_pct = round(float(confidence) * 100.0, 1) if confidence <= 1.0 else round(float(confidence), 1)
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -140,19 +176,105 @@ class ShiftLogger:
                     (shift_id, timestamp, event_type, class_name, track_id, confidence, audit_status)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
+                (self.active_shift_id, now_iso, event_type, class_name, track_id, conf_pct, audit_status),
+            )
+            if col_updates:
+                conn.execute(
+                    f"UPDATE shifts SET {', '.join(col_updates)} WHERE id = ?",
+                    (self.active_shift_id,),
+                )
+
+    def record_crate_audit(
+        self,
+        crate_type: str,
+        pouch_count: int,
+        pouch_green: int = 0,
+        pouch_orange: int = 0,
+        pouch_purple: int = 0,
+        track_id: Optional[int] = None,
+        confidence: float = 0.0,
+        expected_pouches: int = EXPECTED_POUCHES_DEFAULT,
+    ) -> Dict[str, Any]:
+        """
+        Atomically record a crate crossing with its sequential Crate ID (CRATE-0001, ...),
+        contained pouch count, per-color breakdown, and fill classification
+        (FILLED / UNDERFILLED / OVERFILLED / EMPTY).
+        """
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        fill_status = classify_crate_fill(pouch_count, expected_pouches)
+        conf_pct = round(float(confidence) * 100.0, 1) if confidence <= 1.0 else round(float(confidence), 1)
+
+        col_updates = ["total_crates = total_crates + 1"]
+        if crate_type == "empty_tray" or fill_status == "EMPTY":
+            col_updates.append("empty_trays = empty_trays + 1")
+        if fill_status == "UNDERFILLED":
+            col_updates.append("underfilled_alerts = underfilled_alerts + 1")
+        elif fill_status == "OVERFILLED":
+            col_updates.append("overfilled_alerts = overfilled_alerts + 1")
+
+        with self._lock, self._connect() as conn:
+            seq_row = conn.execute(
+                "SELECT COALESCE(MAX(crate_seq), 0) AS max_seq FROM crate_audits WHERE shift_id = ?",
+                (self.active_shift_id,),
+            ).fetchone()
+            next_seq = int(seq_row["max_seq"]) + 1
+            crate_code = f"CRATE-{next_seq:04d}"
+
+            cur = conn.execute(
+                """
+                INSERT INTO crate_audits (
+                    shift_id, crate_seq, crate_code, timestamp, crate_type,
+                    pouch_count, expected_pouches, fill_status,
+                    pouch_green, pouch_orange, pouch_purple, track_id, confidence
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self.active_shift_id,
+                    next_seq,
+                    crate_code,
+                    now_iso,
+                    crate_type,
+                    int(pouch_count),
+                    int(expected_pouches),
+                    fill_status,
+                    int(pouch_green),
+                    int(pouch_orange),
+                    int(pouch_purple),
+                    track_id,
+                    conf_pct,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO crossing_events
+                    (shift_id, timestamp, event_type, class_name, track_id, confidence, audit_status)
+                VALUES (?, ?, 'crate', ?, ?, ?, ?)
+                """,
                 (
                     self.active_shift_id,
                     now_iso,
-                    event_type,
-                    class_name,
+                    crate_type,
                     track_id,
-                    round(float(confidence) * 100.0, 1) if confidence <= 1.0 else round(float(confidence), 1),
-                    audit_status,
+                    conf_pct,
+                    f"{crate_code}: {pouch_count}/{expected_pouches} ({fill_status})",
                 ),
             )
-            if col_updates:
-                sql = f"UPDATE shifts SET {', '.join(col_updates)} WHERE id = ?"
-                conn.execute(sql, (self.active_shift_id,))
+            conn.execute(
+                f"UPDATE shifts SET {', '.join(col_updates)} WHERE id = ?",
+                (self.active_shift_id,),
+            )
+            row = conn.execute("SELECT * FROM crate_audits WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return dict(row) if row else {}
+
+    def get_crate_audits(self, shift_id: Optional[int] = None, limit: int = 200) -> List[Dict[str, Any]]:
+        target_id = shift_id if shift_id is not None else self.active_shift_id
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq ASC LIMIT ?",
+                (target_id, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def start_new_shift(self, notes: str = "") -> Dict[str, Any]:
         """Close the current shift into history and open a clean new shift."""
@@ -167,9 +289,7 @@ class ShiftLogger:
                 (self._generate_shift_code(), now_iso),
             )
             self.active_shift_id = int(cur.lastrowid)
-            row = conn.execute(
-                "SELECT * FROM shifts WHERE id = ?", (self.active_shift_id,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM shifts WHERE id = ?", (self.active_shift_id,)).fetchone()
             return dict(row)
 
     def get_recent_shifts(self, limit: int = 12) -> List[Dict[str, Any]]:
@@ -179,18 +299,36 @@ class ShiftLogger:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def _compute_crate_summary(self, crates: List[Dict[str, Any]]) -> Dict[str, int]:
+        filled = sum(1 for c in crates if c["fill_status"] == "FILLED")
+        underfilled = sum(1 for c in crates if c["fill_status"] == "UNDERFILLED")
+        overfilled = sum(1 for c in crates if c["fill_status"] == "OVERFILLED")
+        empty = sum(1 for c in crates if c["fill_status"] == "EMPTY")
+        total_p = sum(int(c["pouch_count"]) for c in crates)
+        return {
+            "total_crates": len(crates),
+            "filled": filled,
+            "underfilled": underfilled,
+            "overfilled": overfilled,
+            "empty": empty,
+            "crate_pouches_sum": total_p,
+        }
+
     def export_shift_csv(self, shift_id: Optional[int] = None, scope: str = "single") -> str:
         """
-        Generate an Excel-ready CSV report for either:
-        - scope='single' (default): Shift summary header + every timestamped crossing event
-        - scope='all': Summary table of all recorded shifts
+        Generate crate-classified Excel-ready CSV report:
+        - scope='single': Branded header + Shift KPI summary + Crate-by-Crate table (CRATE-0001, ...)
+        - scope='all': Summary table of all recorded shifts with Filled/Underfilled/Overfilled breakdowns
         """
         buf = io.StringIO()
         writer = csv.writer(buf)
 
         with self._lock, self._connect() as conn:
             if scope == "all":
-                writer.writerow(["Milma Kottayam Dairy - Goose Vision AI All-Shifts Production Report"])
+                writer.writerow(["VISION - Crate-Wise Production Audit Report (All Shifts)"])
+                writer.writerow(["Developed By", "Goose Industrial Solutions Pvt Ltd"])
+                writer.writerow(["Powered By", "MEXai"])
+                writer.writerow(["Plant", "Milma Kottayam Dairy"])
                 writer.writerow(["Generated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
                 writer.writerow([])
                 writer.writerow([
@@ -199,31 +337,41 @@ class ShiftLogger:
                     "Started At",
                     "Ended At",
                     "Total Crates",
+                    "Filled (20/20)",
+                    "Underfilled (<20)",
+                    "Overfilled (>20)",
+                    "Empty Crates",
                     "Total Pouches",
                     "Green Pouches",
                     "Orange Pouches",
                     "Purple Pouches",
-                    "Empty Trays",
-                    "Underfilled Alerts",
-                    "Overfilled Alerts",
                     "Notes",
                 ])
-                rows = conn.execute("SELECT * FROM shifts ORDER BY id DESC").fetchall()
-                for r in rows:
+                shifts = conn.execute("SELECT * FROM shifts ORDER BY id DESC").fetchall()
+                for s in shifts:
+                    audits = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT fill_status, pouch_count FROM crate_audits WHERE shift_id = ?",
+                            (s["id"],),
+                        ).fetchall()
+                    ]
+                    cs = self._compute_crate_summary(audits)
                     writer.writerow([
-                        r["id"],
-                        r["shift_code"],
-                        r["started_at"],
-                        r["ended_at"] or "ACTIVE",
-                        r["total_crates"],
-                        r["total_pouches"],
-                        r["pouch_green"],
-                        r["pouch_orange"],
-                        r["pouch_purple"],
-                        r["empty_trays"],
-                        r["underfilled_alerts"],
-                        r["overfilled_alerts"],
-                        r["notes"] or "",
+                        s["id"],
+                        s["shift_code"],
+                        s["started_at"],
+                        s["ended_at"] or "ACTIVE",
+                        max(int(s["total_crates"]), cs["total_crates"]),
+                        cs["filled"],
+                        max(int(s["underfilled_alerts"]), cs["underfilled"]),
+                        max(int(s["overfilled_alerts"]), cs["overfilled"]),
+                        max(int(s["empty_trays"]), cs["empty"]),
+                        s["total_pouches"],
+                        s["pouch_green"],
+                        s["pouch_orange"],
+                        s["pouch_purple"],
+                        s["notes"] or "",
                     ])
                 return buf.getvalue()
 
@@ -233,37 +381,388 @@ class ShiftLogger:
                 writer.writerow(["No shift found for ID", target_id])
                 return buf.getvalue()
 
-            writer.writerow(["Milma Kottayam Dairy - Goose Vision AI Shift Production Report"])
-            writer.writerow(["Generated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
+            crates = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq ASC",
+                    (target_id,),
+                ).fetchall()
+            ]
+            cs = self._compute_crate_summary(crates)
+
+            writer.writerow(["VISION - CRATE-WISE PRODUCTION & QUALITY AUDIT REPORT"])
+            writer.writerow(["Developed By", "Goose Industrial Solutions Pvt Ltd"])
+            writer.writerow(["Powered By", "MEXai"])
+            writer.writerow(["Plant", "Milma Kottayam Dairy"])
             writer.writerow(["Shift Code", shift["shift_code"]])
-            writer.writerow(["Started At", shift["started_at"]])
-            writer.writerow(["Ended At", shift["ended_at"] or "ACTIVE"])
+            writer.writerow(["Shift Started", shift["started_at"]])
+            writer.writerow(["Shift Ended", shift["ended_at"] or "ACTIVE"])
+            writer.writerow(["Generated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
             writer.writerow([])
-            writer.writerow(["Metric", "Count"])
-            writer.writerow(["Total Crates Counted", shift["total_crates"]])
-            writer.writerow(["Total Pouches Counted", shift["total_pouches"]])
-            writer.writerow(["Green Pouches", shift["pouch_green"]])
-            writer.writerow(["Orange Pouches", shift["pouch_orange"]])
-            writer.writerow(["Purple Pouches", shift["pouch_purple"]])
-            writer.writerow(["Empty Trays", shift["empty_trays"]])
-            writer.writerow(["Underfilled Alerts", shift["underfilled_alerts"]])
-            writer.writerow(["Overfilled Alerts", shift["overfilled_alerts"]])
+            writer.writerow(["SHIFT SUMMARY", "COUNT"])
+            writer.writerow(["Total Crates Audited", cs["total_crates"]])
+            writer.writerow(["Filled Crates (20/20)", cs["filled"]])
+            writer.writerow(["Underfilled Crates (<20)", cs["underfilled"]])
+            writer.writerow(["Overfilled Crates (>20)", cs["overfilled"]])
+            writer.writerow(["Empty Crates (0/20)", cs["empty"]])
+            writer.writerow(["Total Pouches Across Crates", cs["crate_pouches_sum"]])
+            writer.writerow(["Tripwire Pouches Total", shift["total_pouches"]])
             writer.writerow([])
-            writer.writerow(["Event ID", "Timestamp", "Event Type", "Class", "Track ID", "Confidence (%)", "Audit Status"])
+            writer.writerow([
+                "Crate ID",
+                "Timestamp",
+                "Crate Type",
+                "Pouches Counted",
+                "Expected Pouches",
+                "Fill Status",
+                "Green Pouches",
+                "Orange Pouches",
+                "Purple Pouches",
+                "Confidence (%)",
+                "Summary",
+            ])
 
-            events = conn.execute(
-                "SELECT * FROM crossing_events WHERE shift_id = ? ORDER BY id ASC",
-                (target_id,),
-            ).fetchall()
-            for ev in events:
-                writer.writerow([
-                    ev["id"],
-                    ev["timestamp"],
-                    ev["event_type"],
-                    ev["class_name"],
-                    ev["track_id"] if ev["track_id"] is not None else "",
-                    ev["confidence"],
-                    ev["audit_status"] or "",
+            if not crates:
+                writer.writerow(["--", "--", "--", 0, EXPECTED_POUCHES_DEFAULT, "NO CRATES CROSSED YET", 0, 0, 0, 0, "No crates audited in this shift yet"])
+            else:
+                for c in crates:
+                    summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({c['fill_status'].lower()})"
+                    writer.writerow([
+                        c["crate_code"],
+                        (c["timestamp"] or "").replace("T", " "),
+                        c["crate_type"],
+                        c["pouch_count"],
+                        c["expected_pouches"],
+                        c["fill_status"],
+                        c["pouch_green"],
+                        c["pouch_orange"],
+                        c["pouch_purple"],
+                        c["confidence"],
+                        summary_txt,
+                    ])
+
+        return buf.getvalue()
+
+    def export_shift_pdf(
+        self,
+        shift_id: Optional[int] = None,
+        goose_logo_path: str = "static/img/goose_brand_logo.png",
+        mexai_logo_path: str = "static/img/mexai_logo.png",
+    ) -> bytes:
+        """
+        Generate an executive industrial PDF report classified per crate
+        (CRATE-0001, CRATE-0002, ...) with Goose Industrial Solutions & MEXai logos.
+        """
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import (
+            Image as RLImage,
+            Paragraph,
+            SimpleDocTemplate,
+            Spacer,
+            Table,
+            TableStyle,
+        )
+
+        with self._lock, self._connect() as conn:
+            target_id = shift_id if shift_id is not None else self.active_shift_id
+            shift = conn.execute("SELECT * FROM shifts WHERE id = ?", (target_id,)).fetchone()
+            crates = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq ASC",
+                    (target_id,),
+                ).fetchall()
+            ] if shift else []
+
+        shift_dict = dict(shift) if shift else {
+            "shift_code": "N/A",
+            "started_at": "--",
+            "ended_at": "--",
+            "total_pouches": 0,
+            "total_crates": 0,
+        }
+        cs = self._compute_crate_summary(crates)
+
+        buf = io.BytesIO()
+        doc = SimpleDocTemplate(
+            buf,
+            pagesize=A4,
+            leftMargin=14 * mm,
+            rightMargin=14 * mm,
+            topMargin=14 * mm,
+            bottomMargin=16 * mm,
+            title=f"Vision Crate Audit Report - {shift_dict['shift_code']}",
+            author="Goose Industrial Solutions Pvt Ltd",
+        )
+
+        # Brand Colors (Goose Azure/Aqua + MEXai Magenta/Cyan + Industrial Obsidian)
+        C_OBSIDIAN = colors.HexColor("#0B1220")
+        C_SURFACE = colors.HexColor("#101A2E")
+        C_GOOSE_AZURE = colors.HexColor("#18A8FF")
+        C_GOOSE_AQUA = colors.HexColor("#2CE6C8")
+        C_MEXAI_MAG = colors.HexColor("#D91CFF")
+        C_MEXAI_CYAN = colors.HexColor("#00E5FF")
+        C_TEXT_DARK = colors.HexColor("#0F172A")
+        C_TEXT_MUTED = colors.HexColor("#475569")
+        C_BORDER = colors.HexColor("#CBD5E1")
+        C_ROW_ALT = colors.HexColor("#F8FAFC")
+        C_PASS = colors.HexColor("#15803D")
+        C_PASS_BG = colors.HexColor("#DCFCE7")
+        C_WARN = colors.HexColor("#B45309")
+        C_WARN_BG = colors.HexColor("#FEF3C7")
+        C_FAIL = colors.HexColor("#B91C1C")
+        C_FAIL_BG = colors.HexColor("#FEE2E2")
+
+        styles = getSampleStyleSheet()
+        title_style = ParagraphStyle(
+            "BrandTitle",
+            parent=styles["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=15,
+            leading=18,
+            textColor=colors.white,
+        )
+        sub_style = ParagraphStyle(
+            "BrandSub",
+            parent=styles["Normal"],
+            fontName="Helvetica",
+            fontSize=8.5,
+            leading=11,
+            textColor=colors.HexColor("#CBD5E1"),
+        )
+        powered_style = ParagraphStyle(
+            "PoweredRight",
+            parent=styles["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=7.5,
+            leading=10,
+            alignment=2,  # right
+            textColor=C_MEXAI_CYAN,
+        )
+        sec_style = ParagraphStyle(
+            "SectionHdr",
+            parent=styles["Normal"],
+            fontName="Helvetica-Bold",
+            fontSize=10,
+            leading=14,
+            textColor=C_OBSIDIAN,
+            spaceBefore=6,
+            spaceAfter=4,
+        )
+        cell_style = ParagraphStyle(
+            "CellText",
+            parent=styles["Normal"],
+            fontName="Helvetica",
+            fontSize=8,
+            leading=10,
+            textColor=C_TEXT_DARK,
+        )
+
+        story = []
+        usable_w = A4[0] - 28 * mm
+
+        # 1. Branded Obsidian Header Banner with Goose Logo (left) & MEXai Logo (right)
+        def _fit_logo(path: str, max_h: float, max_w: float):
+            if not os.path.exists(path):
+                return ""
+            from PIL import Image as PILImage
+            with PILImage.open(path) as im:
+                iw, ih = im.size
+            scale = min(max_w / iw, max_h / ih)
+            return RLImage(path, width=iw * scale, height=ih * scale)
+
+        goose_img = _fit_logo(goose_logo_path, max_h=12 * mm, max_w=18 * mm)
+        mexai_img = _fit_logo(mexai_logo_path, max_h=10 * mm, max_w=20 * mm)
+
+        title_block = [
+            Paragraph("VISION  |  CRATE PRODUCTION AUDIT REPORT", title_style),
+            Paragraph("Developed by Goose Industrial Solutions Pvt Ltd  •  Milma Kottayam Dairy", sub_style),
+        ]
+        right_block = [Paragraph("POWERED BY MEXai", powered_style)]
+        if mexai_img:
+            right_block.append(Spacer(1, 2))
+            right_block.append(mexai_img)
+
+        header_tbl = Table(
+            [[goose_img, title_block, right_block]],
+            colWidths=[20 * mm, usable_w - 50 * mm, 30 * mm],
+        )
+        header_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), C_OBSIDIAN),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("ALIGN", (0, 0), (0, 0), "CENTER"),
+            ("ALIGN", (2, 0), (2, 0), "RIGHT"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ("TOPPADDING", (0, 0), (-1, -1), 9),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+            ("LINEBELOW", (0, 0), (0, 0), 2.5, C_MEXAI_MAG),
+            ("LINEBELOW", (1, 0), (1, 0), 2.5, C_GOOSE_AZURE),
+            ("LINEBELOW", (2, 0), (2, 0), 2.5, C_GOOSE_AQUA),
+        ]))
+        story.append(header_tbl)
+        story.append(Spacer(1, 5 * mm))
+
+        # 2. Shift Metadata Strip
+        gen_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        meta_tbl = Table(
+            [
+                [
+                    Paragraph(f"<b>Shift Code:</b> {shift_dict['shift_code']}", cell_style),
+                    Paragraph(f"<b>Started:</b> {(shift_dict['started_at'] or '--').replace('T', ' ')}", cell_style),
+                ],
+                [
+                    Paragraph(f"<b>Ended:</b> {(shift_dict['ended_at'] or 'ACTIVE').replace('T', ' ')}", cell_style),
+                    Paragraph(f"<b>Report Generated:</b> {gen_time}", cell_style),
+                ],
+            ],
+            colWidths=[usable_w * 0.52, usable_w * 0.48],
+        )
+        meta_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), C_ROW_ALT),
+            ("BOX", (0, 0), (-1, -1), 0.75, C_BORDER),
+            ("INNERGRID", (0, 0), (-1, -1), 0.4, C_BORDER),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        story.append(meta_tbl)
+        story.append(Spacer(1, 4 * mm))
+
+        # 3. KPI Summary Strip
+        kpi_hdr = ["TOTAL CRATES", "FILLED (20/20)", "UNDERFILLED (<20)", "OVERFILLED (>20)", "EMPTY CRATES", "TOTAL POUCHES"]
+        kpi_vals = [
+            str(cs["total_crates"]),
+            str(cs["filled"]),
+            str(cs["underfilled"]),
+            str(cs["overfilled"]),
+            str(cs["empty"]),
+            str(cs["crate_pouches_sum"] if cs["total_crates"] > 0 else shift_dict.get("total_pouches", 0)),
+        ]
+        kpi_tbl = Table([kpi_hdr, kpi_vals], colWidths=[usable_w / 6.0] * 6)
+        kpi_tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), C_SURFACE),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 7),
+            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+            ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 1), (-1, 1), 13),
+            ("TEXTCOLOR", (0, 1), (0, 1), C_OBSIDIAN),
+            ("TEXTCOLOR", (1, 1), (1, 1), C_PASS),
+            ("TEXTCOLOR", (2, 1), (2, 1), C_WARN),
+            ("TEXTCOLOR", (3, 1), (3, 1), C_FAIL),
+            ("TEXTCOLOR", (4, 1), (4, 1), C_TEXT_MUTED),
+            ("TEXTCOLOR", (5, 1), (5, 1), C_GOOSE_AZURE),
+            ("BOX", (0, 0), (-1, -1), 0.75, C_BORDER),
+            ("INNERGRID", (0, 0), (-1, -1), 0.4, C_BORDER),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.append(kpi_tbl)
+        story.append(Spacer(1, 5 * mm))
+
+        # 4. Crate-by-Crate Audit Classification Table
+        story.append(Paragraph("CRATE-BY-CRATE AUDIT CLASSIFICATION", sec_style))
+
+        table_data = [[
+            "Crate ID",
+            "Timestamp",
+            "Pouches",
+            "Fill Status",
+            "Green",
+            "Orange",
+            "Purple",
+            "Audit Remark",
+        ]]
+
+        row_styles = [
+            ("BACKGROUND", (0, 0), (-1, 0), C_OBSIDIAN),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, 0), 8),
+            ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+            ("FONTSIZE", (0, 1), (-1, -1), 8),
+            ("ALIGN", (0, 0), (0, -1), "LEFT"),
+            ("ALIGN", (2, 0), (6, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("BOX", (0, 0), (-1, -1), 0.75, C_BORDER),
+            ("INNERGRID", (0, 0), (-1, -1), 0.35, C_BORDER),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ]
+
+        if not crates:
+            table_data.append(["--", "--", "0/20", "PENDING", "0", "0", "0", "No crates have crossed the tripwire in this shift yet."])
+        else:
+            for idx, c in enumerate(crates, start=1):
+                st = c["fill_status"]
+                ts_short = (c["timestamp"] or "").replace("T", " ")
+                remark = f"Crate {c['crate_seq']:04d}: {c['pouch_count']} pouches ({st.lower()})"
+                table_data.append([
+                    c["crate_code"],
+                    ts_short,
+                    f"{c['pouch_count']} / {c['expected_pouches']}",
+                    st,
+                    str(c["pouch_green"]),
+                    str(c["pouch_orange"]),
+                    str(c["pouch_purple"]),
+                    remark,
                 ])
+                if idx % 2 == 0:
+                    row_styles.append(("BACKGROUND", (0, idx), (-1, idx), C_ROW_ALT))
+                if st == "FILLED":
+                    row_styles.append(("BACKGROUND", (3, idx), (3, idx), C_PASS_BG))
+                    row_styles.append(("TEXTCOLOR", (3, idx), (3, idx), C_PASS))
+                    row_styles.append(("FONTNAME", (3, idx), (3, idx), "Helvetica-Bold"))
+                elif st == "UNDERFILLED":
+                    row_styles.append(("BACKGROUND", (3, idx), (3, idx), C_WARN_BG))
+                    row_styles.append(("TEXTCOLOR", (3, idx), (3, idx), C_WARN))
+                    row_styles.append(("FONTNAME", (3, idx), (3, idx), "Helvetica-Bold"))
+                elif st == "OVERFILLED":
+                    row_styles.append(("BACKGROUND", (3, idx), (3, idx), C_FAIL_BG))
+                    row_styles.append(("TEXTCOLOR", (3, idx), (3, idx), C_FAIL))
+                    row_styles.append(("FONTNAME", (3, idx), (3, idx), "Helvetica-Bold"))
+                else:
+                    row_styles.append(("TEXTCOLOR", (3, idx), (3, idx), C_TEXT_MUTED))
+                    row_styles.append(("FONTNAME", (3, idx), (3, idx), "Helvetica-Bold"))
 
+        col_w = [24 * mm, 31 * mm, 16 * mm, 24 * mm, 12 * mm, 14 * mm, 13 * mm, usable_w - 134 * mm]
+        crate_tbl = Table(table_data, colWidths=col_w, repeatRows=1)
+        crate_tbl.setStyle(TableStyle(row_styles))
+        story.append(crate_tbl)
+        story.append(Spacer(1, 8 * mm))
+
+        # 5. Supervisor Sign-Off Footer Block
+        sign_tbl = Table(
+            [[
+                Paragraph("<b>QA Supervisor Sign-Off:</b> ________________________", cell_style),
+                Paragraph("<b>Shift In-Charge:</b> ________________________", cell_style),
+            ]],
+            colWidths=[usable_w * 0.5, usable_w * 0.5],
+        )
+        sign_tbl.setStyle(TableStyle([
+            ("TOPPADDING", (0, 0), (-1, -1), 10),
+            ("LINEABOVE", (0, 0), (-1, -1), 0.6, C_BORDER),
+        ]))
+        story.append(sign_tbl)
+
+        def _draw_page_footer(canvas, doc_obj):
+            canvas.saveState()
+            canvas.setFont("Helvetica", 7.5)
+            canvas.setFillColor(C_TEXT_MUTED)
+            canvas.drawString(
+                14 * mm,
+                9 * mm,
+                "Developed by Goose Industrial Solutions Pvt Ltd  |  Powered by MEXai  |  Milma Kottayam Dairy",
+            )
+            canvas.drawRightString(A4[0] - 14 * mm, 9 * mm, f"Page {doc_obj.page}")
+            canvas.restoreState()
+
+        doc.build(story, onFirstPage=_draw_page_footer, onLaterPages=_draw_page_footer)
         return buf.getvalue()

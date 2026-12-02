@@ -132,6 +132,7 @@ tracker_state = {
     "counted_track_ids": set(),
     "counted_crate_track_ids": set(),
     "track_prev_positions": {},
+    "crate_pouch_peaks": {},
     "last_audit_status": "NOMINAL (20/20)",
     "last_audit_class": "badge-pass",
     "current_crate_pouches": 0,
@@ -434,12 +435,37 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                                 logger.warning(f"Shift log pouch write error: {e}")
                 tracker_state["track_prev_positions"][tid] = (cx, cy, now_time)
 
-    # 2. Crate crossing tracking
+    # 2. Crate crossing tracking with spatial per-crate pouch classification
     if detect_crates:
         for item in crate_items:
             tid = item["track_id"]
             cx, cy = item["center"]
+            bx1, by1, bx2, by2 = item["bbox"]
             if tid is not None:
+                # Count pouches spatially contained within this specific crate (6% rim margin)
+                mx = int((bx2 - bx1) * 0.06)
+                my = int((by2 - by1) * 0.06)
+                in_crate = [
+                    p for p in pouch_items
+                    if (bx1 - mx) <= p["center"][0] <= (bx2 + mx)
+                    and (by1 - my) <= p["center"][1] <= (by2 + my)
+                ]
+                cur_total = len(in_crate)
+                cur_green = sum(1 for p in in_crate if p["obj_name"] == "pouch_green")
+                cur_orange = sum(1 for p in in_crate if p["obj_name"] == "pouch_orange")
+                cur_purple = sum(1 for p in in_crate if p["obj_name"] == "pouch_purple")
+
+                # Track peak stable pouch count for this crate while in camera view
+                prev_peak = tracker_state["crate_pouch_peaks"].get(tid)
+                if prev_peak is None or cur_total >= prev_peak["total"]:
+                    tracker_state["crate_pouch_peaks"][tid] = {
+                        "total": cur_total,
+                        "green": cur_green,
+                        "orange": cur_orange,
+                        "purple": cur_purple,
+                        "ts": now_time,
+                    }
+
                 prev_info = tracker_state["track_prev_positions"].get(tid)
                 if prev_info is not None:
                     prev_cx, prev_cy, _ = prev_info
@@ -448,16 +474,21 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                             tracker_state["counted_crate_track_ids"].add(tid)
                             tracker_state["total_counted_crates"] += 1
                             tracker_state["pulse_frames"] = 8
+                            snap = tracker_state["crate_pouch_peaks"].get(
+                                tid, {"total": cur_total, "green": cur_green, "orange": cur_orange, "purple": cur_purple}
+                            )
                             try:
-                                shift_logger.record_crossing(
-                                    event_type="crate",
-                                    class_name=item["obj_name"],
+                                shift_logger.record_crate_audit(
+                                    crate_type=item["obj_name"],
+                                    pouch_count=snap["total"],
+                                    pouch_green=snap["green"],
+                                    pouch_orange=snap["orange"],
+                                    pouch_purple=snap["purple"],
                                     track_id=tid,
                                     confidence=item["conf"],
-                                    audit_status=tracker_state["last_audit_status"],
                                 )
                             except Exception as e:
-                                logger.warning(f"Shift log crate write error: {e}")
+                                logger.warning(f"Shift log crate audit write error: {e}")
                 tracker_state["track_prev_positions"][tid] = (cx, cy, now_time)
 
     # Clean old tracks (> 30s)
@@ -465,6 +496,10 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
         tracker_state["track_prev_positions"] = {
             k: v for k, v in tracker_state["track_prev_positions"].items()
             if now_time - v[2] < 30.0
+        }
+        tracker_state["crate_pouch_peaks"] = {
+            k: v for k, v in tracker_state["crate_pouch_peaks"].items()
+            if now_time - v["ts"] < 30.0
         }
 
     # Crate Audit Verdict
@@ -1106,6 +1141,7 @@ def reset_tripwire():
     tracker_state["counted_track_ids"].clear()
     tracker_state["counted_crate_track_ids"].clear()
     tracker_state["track_prev_positions"].clear()
+    tracker_state["crate_pouch_peaks"].clear()
     return jsonify({
         "total_counted_pouches": 0,
         "total_counted_crates": 0,
@@ -1115,25 +1151,45 @@ def reset_tripwire():
 
 @app.route('/api/shift/summary')
 def get_shift_summary():
-    """Returns active shift totals and recent shift history from SQLite."""
+    """Returns active shift totals, per-crate audits, and recent shift history from SQLite."""
     return jsonify({
         "active_shift": shift_logger.get_active_shift(),
         "recent_shifts": shift_logger.get_recent_shifts(limit=12),
+        "recent_crates": shift_logger.get_crate_audits(limit=50),
         "inference_engine": inference_engine,
     })
 
 
 @app.route('/api/shift/export.csv')
 def export_shift_csv():
-    """1-Click CSV export for current shift, specific shift_id, or all shifts."""
+    """1-Click Crate-Classified CSV export for current shift, specific shift_id, or all shifts."""
     scope = request.args.get("scope", "single").lower()
     shift_id_raw = request.args.get("shift_id")
     shift_id = int(shift_id_raw) if (shift_id_raw and shift_id_raw.isdigit()) else None
 
     csv_data = shift_logger.export_shift_csv(shift_id=shift_id, scope=scope)
     ts = time.strftime("%Y%m%d_%H%M%S")
-    fname = f"milma_all_shifts_{ts}.csv" if scope == "all" else f"milma_shift_report_{ts}.csv"
+    fname = f"milma_all_shifts_{ts}.csv" if scope == "all" else f"milma_crate_audit_{ts}.csv"
     res = Response(csv_data, mimetype='text/csv; charset=utf-8')
+    res.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
+    res.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    return res
+
+
+@app.route('/api/shift/export.pdf')
+def export_shift_pdf():
+    """1-Click Branded PDF Crate Audit Report with Goose Industrial Solutions & MEXai logos."""
+    shift_id_raw = request.args.get("shift_id")
+    shift_id = int(shift_id_raw) if (shift_id_raw and shift_id_raw.isdigit()) else None
+
+    pdf_bytes = shift_logger.export_shift_pdf(
+        shift_id=shift_id,
+        goose_logo_path=os.path.join(app.root_path, "static", "img", "goose_brand_logo.png"),
+        mexai_logo_path=os.path.join(app.root_path, "static", "img", "mexai_logo.png"),
+    )
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    fname = f"vision_crate_audit_{ts}.pdf"
+    res = Response(pdf_bytes, mimetype='application/pdf')
     res.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     res.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return res

@@ -54,6 +54,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnQuickToggleCrates = document.getElementById('btnQuickToggleCrates');
     const btnToggleRoi = document.getElementById('btnToggleRoi');
     const btnResetTripwire = document.getElementById('btnResetTripwire');
+    const btnExportPdf = document.getElementById('btnExportPdf');
     const btnExportCsv = document.getElementById('btnExportCsv');
     const btnResetLens = document.getElementById('btnResetLens');
     const btnSnapshot = document.getElementById('btnSnapshot');
@@ -452,6 +453,12 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    if (btnExportPdf) {
+        btnExportPdf.addEventListener('click', () => {
+            window.location.href = `/api/shift/export.pdf?t=${Date.now()}`;
+        });
+    }
+
     if (btnExportCsv) {
         btnExportCsv.addEventListener('click', () => {
             window.location.href = `/api/shift/export.csv?t=${Date.now()}`;
@@ -482,7 +489,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         <td class="font-mono text-orange">${(s.total_crates || 0).toLocaleString()}</td>
                         <td class="font-mono text-neon">${(s.total_pouches || 0).toLocaleString()}</td>
                         <td class="font-mono">${s.pouch_green || 0} / ${s.pouch_orange || 0} / ${s.pouch_purple || 0}</td>
-                        <td><a href="/api/shift/export.csv?shift_id=${s.id}" class="btn-csv-mini">CSV</a></td>
+                        <td class="report-links">
+                            <a href="/api/shift/export.pdf?shift_id=${s.id}" class="btn-pdf-mini">PDF</a>
+                            <a href="/api/shift/export.csv?shift_id=${s.id}" class="btn-csv-mini">CSV</a>
+                        </td>
                     </tr>
                 `;
             }).join('');

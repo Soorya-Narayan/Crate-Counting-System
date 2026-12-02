@@ -127,8 +127,8 @@
                             </div>
                             <div class="quick-actions-grid">
                                 <button id="btnResetTripwire" class="btn btn-secondary" title="Archive Current Shift & Start New Shift">New Shift</button>
-                                <button id="btnExportCsv" class="btn btn-export-csv" title="Download Current Shift CSV Report">Export CSV</button>
-                                <button id="btnSnapshot" class="btn btn-secondary" title="Save Frame Snapshot">Capture</button>
+                                <button id="btnExportPdf" class="btn btn-export-pdf" title="Download Branded Per-Crate PDF Report">Export PDF</button>
+                                <button id="btnExportCsv" class="btn btn-export-csv" title="Download Per-Crate CSV Report">Export CSV</button>
                                 <button id="btnFullscreen" class="btn btn-secondary" title="Toggle Fullscreen Video">Fullscreen</button>
                             </div>
                         </section>
@@ -188,6 +188,7 @@
                             <button id="btnTogglePouches" class="btn btn-detection btn-pouch active"><span>Pouches: ON</span></button>
                             <button id="btnToggleCrates" class="btn btn-detection btn-crate active"><span>Crates: ON</span></button>
                             <button id="btnToggleRoi" class="btn btn-secondary active"><span>Conveyor ROI: ON</span></button>
+                            <button id="btnSnapshot" class="btn btn-secondary"><span>Capture Frame</span></button>
                             <button id="btnResetLens" class="btn btn-secondary"><span>Reset Defaults</span></button>
                         </div>
                     </section>
@@ -214,6 +215,7 @@
                                 <span class="subtitle" id="activeShiftMeta">Active Shift: Loading...</span>
                             </div>
                             <div class="shift-header-actions">
+                                <a href="/api/shift/export.pdf" class="btn btn-export-pdf" id="btnExportActivePdfLink">Current Shift PDF</a>
                                 <a href="/api/shift/export.csv" class="btn btn-export-csv" id="btnExportActiveShiftLink">Current Shift CSV</a>
                                 <a href="/api/shift/export.csv?scope=all" class="btn btn-secondary">All Shifts CSV</a>
                             </div>
