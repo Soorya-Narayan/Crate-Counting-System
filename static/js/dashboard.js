@@ -61,6 +61,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnResetLens = document.getElementById('btnResetLens');
     const btnSnapshot = document.getElementById('btnSnapshot');
     const btnFullscreen = document.getElementById('btnFullscreen');
+    const btnRotateView = document.getElementById('btnRotateView');
+    const btnRotateOptions = document.getElementById('btnRotateOptions');
 
     // Audit & Tracking Elements
     const crateAuditBadge = document.getElementById('crateAuditBadge');
@@ -210,6 +212,19 @@ document.addEventListener('DOMContentLoaded', () => {
             btnToggleRoi.classList.toggle('active', data.roi_enabled);
             const span = btnToggleRoi.querySelector('span');
             if (span) span.textContent = data.roi_enabled ? 'Conveyor ROI: ON' : 'Conveyor ROI: OFF';
+        }
+
+        if (data.camera_rotation !== undefined) {
+            const rot = Number(data.camera_rotation) || 0;
+            if (btnRotateView) {
+                btnRotateView.textContent = `Rotate: ${rot}°`;
+                btnRotateView.classList.toggle('active', rot !== 0);
+            }
+            if (btnRotateOptions) {
+                btnRotateOptions.classList.toggle('active', rot !== 0);
+                const span = btnRotateOptions.querySelector('span');
+                if (span) span.textContent = `Rotate: ${rot}°`;
+            }
         }
 
         // 6. Sync Calibration Sliders
@@ -438,6 +453,22 @@ document.addEventListener('DOMContentLoaded', () => {
             fetchStatus();
         });
     }
+
+    async function cycleCameraOrientation() {
+        try {
+            await fetch('/api/set_rotation', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ step: 90 })
+            });
+            fetchStatus();
+        } catch (e) {
+            console.error('Error rotating camera view:', e);
+        }
+    }
+
+    if (btnRotateView) btnRotateView.addEventListener('click', cycleCameraOrientation);
+    if (btnRotateOptions) btnRotateOptions.addEventListener('click', cycleCameraOrientation);
 
     // Shift Actions
     if (btnResetTripwire) {
