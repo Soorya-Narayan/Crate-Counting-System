@@ -110,36 +110,41 @@ def _normalize_rotation(deg: Any) -> int:
     return val if val in (0, 90, 180, 270) else 180
 
 
-def _load_camera_rotation() -> int:
-    default_rot = _normalize_rotation(os.environ.get("CAMERA_ROTATION", "180"))
+def _read_camera_config() -> Dict[str, Any]:
     try:
         if os.path.exists(CAMERA_CONFIG_PATH):
             with open(CAMERA_CONFIG_PATH, "r", encoding="utf-8") as f:
-                cfg = json.load(f)
-            if "rotation" in cfg:
-                return _normalize_rotation(cfg["rotation"])
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
     except Exception as e:
         logger.warning(f"Could not read {CAMERA_CONFIG_PATH}: {e}")
-    return default_rot
+    return {}
 
 
-def _save_camera_rotation(deg: int) -> None:
+def _write_camera_config(patch: Dict[str, Any]) -> None:
     try:
         os.makedirs(os.path.dirname(CAMERA_CONFIG_PATH) or ".", exist_ok=True)
-        cfg = {}
-        if os.path.exists(CAMERA_CONFIG_PATH):
-            try:
-                with open(CAMERA_CONFIG_PATH, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-            except Exception:
-                cfg = {}
-        cfg["rotation"] = int(deg)
+        cfg = _read_camera_config()
+        cfg.update(patch)
         tmp_path = f"{CAMERA_CONFIG_PATH}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
         os.replace(tmp_path, CAMERA_CONFIG_PATH)
     except Exception as e:
         logger.warning(f"Could not persist {CAMERA_CONFIG_PATH}: {e}")
+
+
+def _load_camera_rotation() -> int:
+    default_rot = _normalize_rotation(os.environ.get("CAMERA_ROTATION", "180"))
+    cfg = _read_camera_config()
+    if "rotation" in cfg:
+        return _normalize_rotation(cfg["rotation"])
+    return default_rot
+
+
+def _save_camera_rotation(deg: int) -> None:
+    _write_camera_config({"rotation": int(deg)})
 
 
 def apply_frame_orientation(frame: np.ndarray, rotation_deg: int) -> np.ndarray:
@@ -158,14 +163,45 @@ def apply_frame_orientation(frame: np.ndarray, rotation_deg: int) -> np.ndarray:
 camera_rotation = _load_camera_rotation()
 logger.info(f"Camera orientation initialized to {camera_rotation}°")
 
-# Live Lens ISP Adjustments
-lens_settings = {
+# Live Lens ISP & Colour Correction Settings (persisted across reboots in camera_config.json)
+DEFAULT_LENS_SETTINGS: Dict[str, Any] = {
     "brightness": 5,        # -50 to +50
-    "contrast": 1.18,       # 0.5 to 2.0
-    "saturation": 1.35,     # 0.5 to 2.5
-    "gamma": 0.85,          # 0.5 to 1.5
-    "auto_wb": True         # Auto white balance (Gray World)
+    "contrast": 1.18,       # 0.50 to 2.00
+    "saturation": 1.35,     # 0.00 to 2.50
+    "gamma": 0.85,          # 0.40 to 2.00
+    "auto_wb": True,        # Auto white balance (Gray World)
+    "red_gain": 1.00,       # 0.50 to 2.00
+    "green_gain": 1.00,     # 0.50 to 2.00
+    "blue_gain": 1.00,      # 0.50 to 2.00
+    "temperature": 0,       # -50 (cool) to +50 (warm)
+    "tint": 0,              # -50 (green) to +50 (magenta)
+    "hue_shift": 0          # -30 to +30 degrees
 }
+
+
+def _load_lens_settings() -> Dict[str, Any]:
+    merged = dict(DEFAULT_LENS_SETTINGS)
+    cfg = _read_camera_config()
+    saved = cfg.get("lens_settings")
+    if isinstance(saved, dict):
+        for k, default_v in DEFAULT_LENS_SETTINGS.items():
+            if k in saved:
+                merged[k] = bool(saved[k]) if isinstance(default_v, bool) else float(saved[k])
+    return merged
+
+
+def _load_exposure_ms() -> float:
+    cfg = _read_camera_config()
+    if "exposure_ms" in cfg:
+        try:
+            return max(1.0, min(100.0, float(cfg["exposure_ms"])))
+        except Exception:
+            pass
+    return 30.0
+
+
+lens_settings = _load_lens_settings()
+baumer_exposure_ms = _load_exposure_ms()
 
 # Conveyor ROI & ByteTrack Tripwire State
 roi_settings = {
@@ -247,7 +283,19 @@ def enhance_lens_frame(frame: np.ndarray) -> np.ndarray:
         scale_g = float(np.clip(m_gray / (m_g + 1e-5), 0.75, 1.40))
         scale_r = float(np.clip(m_gray / (m_r + 1e-5), 0.75, 1.40))
 
-    # 2. Vectorized 3-channel uint8 LUT (Gamma + Contrast + Brightness + WB)
+    # Manual RGB Channel Gains + Temperature (Warm/Cool) + Tint (Green/Magenta)
+    # Folded directly into the single 3-channel uint8 LUT -> 0.00ms extra CPU overhead!
+    red_gain = max(0.5, min(2.0, float(lens_settings.get("red_gain", 1.0))))
+    green_gain = max(0.5, min(2.0, float(lens_settings.get("green_gain", 1.0))))
+    blue_gain = max(0.5, min(2.0, float(lens_settings.get("blue_gain", 1.0))))
+    temp_k = max(-50.0, min(50.0, float(lens_settings.get("temperature", 0.0)))) / 100.0
+    tint_k = max(-50.0, min(50.0, float(lens_settings.get("tint", 0.0)))) / 100.0
+
+    scale_r *= red_gain * (1.0 + temp_k * 0.60) * (1.0 + tint_k * 0.25)
+    scale_g *= green_gain * (1.0 - tint_k * 0.50)
+    scale_b *= blue_gain * (1.0 - temp_k * 0.60) * (1.0 + tint_k * 0.25)
+
+    # 2. Vectorized 3-channel uint8 LUT (Gamma + Contrast + Brightness + WB + RGB/Temp/Tint)
     gamma = max(0.4, min(2.0, float(lens_settings.get("gamma", 0.85))))
     inv_gamma = 1.0 / gamma
     contrast = max(0.5, min(2.0, float(lens_settings.get("contrast", 1.18))))
@@ -261,12 +309,18 @@ def enhance_lens_frame(frame: np.ndarray) -> np.ndarray:
     lut[0, :, 2] = np.clip(base * scale_r, 0, 255).astype(np.uint8)
     enhanced = cv2.LUT(frame, lut)
 
-    # 3. Fast uint8 LUT Saturation boost in HSV space (no float32 image copy)
-    sat_scale = max(0.5, min(2.5, float(lens_settings.get("saturation", 1.35))))
-    if abs(sat_scale - 1.0) > 0.05:
+    # 3. Fast uint8 LUT Saturation & Hue Shift in HSV space (no float32 image copy)
+    sat_scale = max(0.0, min(2.5, float(lens_settings.get("saturation", 1.35))))
+    hue_deg = max(-30.0, min(30.0, float(lens_settings.get("hue_shift", 0.0))))
+    hue_cv = int(round(hue_deg / 2.0))  # OpenCV Hue range is 0..179 (2 deg per unit)
+    if abs(sat_scale - 1.0) > 0.05 or hue_cv != 0:
         hsv = cv2.cvtColor(enhanced, cv2.COLOR_BGR2HSV)
-        sat_lut = np.clip(x * sat_scale, 0, 255).astype(np.uint8)
-        hsv[:, :, 1] = cv2.LUT(hsv[:, :, 1], sat_lut)
+        if abs(sat_scale - 1.0) > 0.05:
+            sat_lut = np.clip(x * sat_scale, 0, 255).astype(np.uint8)
+            hsv[:, :, 1] = cv2.LUT(hsv[:, :, 1], sat_lut)
+        if hue_cv != 0:
+            h_lut = np.array([(i + hue_cv) % 180 for i in range(256)], dtype=np.uint8)
+            hsv[:, :, 0] = cv2.LUT(hsv[:, :, 0], h_lut)
         enhanced = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
 
     return enhanced
@@ -1102,6 +1156,7 @@ def set_exposure():
         except Exception as e:
             logger.warning(f"Error setting exposure: {e}")
 
+    _write_camera_config({"exposure_ms": baumer_exposure_ms})
     return jsonify({"exposure_ms": baumer_exposure_ms})
 
 
@@ -1135,19 +1190,27 @@ def set_confidence():
 
 @app.route('/api/set_lens', methods=['POST'])
 def set_lens():
-    """Adjusts real-time lens ISP settings: brightness, contrast, saturation, gamma, auto_wb."""
+    """Adjusts & persists real-time lens ISP and colour correction settings."""
     data = request.json or {}
-    if "brightness" in data:
-        lens_settings["brightness"] = float(data["brightness"])
-    if "contrast" in data:
-        lens_settings["contrast"] = float(data["contrast"])
-    if "saturation" in data:
-        lens_settings["saturation"] = float(data["saturation"])
-    if "gamma" in data:
-        lens_settings["gamma"] = float(data["gamma"])
+    bounds = {
+        "brightness": (-50.0, 50.0),
+        "contrast": (0.5, 2.0),
+        "saturation": (0.0, 2.5),
+        "gamma": (0.4, 2.0),
+        "red_gain": (0.5, 2.0),
+        "green_gain": (0.5, 2.0),
+        "blue_gain": (0.5, 2.0),
+        "temperature": (-50.0, 50.0),
+        "tint": (-50.0, 50.0),
+        "hue_shift": (-30.0, 30.0),
+    }
+    for key, (lo, hi) in bounds.items():
+        if key in data:
+            lens_settings[key] = max(lo, min(hi, float(data[key])))
     if "auto_wb" in data:
         lens_settings["auto_wb"] = bool(data["auto_wb"])
 
+    _write_camera_config({"lens_settings": dict(lens_settings)})
     return jsonify({"lens_settings": lens_settings})
 
 

@@ -669,7 +669,7 @@ button, input, select, textarea {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 1.25fr 1fr;
+    grid-template-columns: 1.55fr 1fr;
     grid-template-rows: auto 1fr;
     gap: 12px;
 }
@@ -677,7 +677,7 @@ button, input, select, textarea {
 .options-calibration-card {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
 }
 
 .options-meta-pills {
@@ -697,16 +697,16 @@ button, input, select, textarea {
 
 .ribbon-controls-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 12px 16px;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 9px 14px;
     align-items: center;
 }
 
 .ribbon-item {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    font-size: 0.76rem;
+    gap: 4px;
+    font-size: 0.72rem;
     color: var(--text-secondary);
 }
 
@@ -718,6 +718,9 @@ button, input, select, textarea {
 
 .val-cyan { color: var(--mexai-cyan); font-weight: 700; }
 .val-magenta { color: #e879f9; font-weight: 700; }
+.val-red { color: #f87171; font-weight: 700; }
+.val-green { color: #4ade80; font-weight: 700; }
+.val-blue { color: #60a5fa; font-weight: 700; }
 
 .range-slider {
     -webkit-appearance: none;
@@ -731,68 +734,98 @@ button, input, select, textarea {
 
 .range-slider::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 14px;
-    height: 14px;
+    width: 13px;
+    height: 13px;
     border-radius: 50%;
-    background: var(--goose-gradient);
+    background: #cbd5e1;
+    border: 1px solid #475569;
     cursor: pointer;
-    box-shadow: 0 0 8px rgba(0, 229, 255, 0.7);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
 }
 
-.slider-mexai::-webkit-slider-thumb {
-    background: var(--mexai-gradient);
-    box-shadow: 0 0 8px rgba(217, 28, 255, 0.7);
+.slider-temp {
+    background: linear-gradient(90deg, #2563eb 0%, #334155 50%, #f59e0b 100%);
 }
 
-.toggle-item {
-    flex-direction: row;
-    justify-content: space-between;
+.slider-tint {
+    background: linear-gradient(90deg, #16a34a 0%, #334155 50%, #c026d3 100%);
+}
+
+.slider-red {
+    background: linear-gradient(90deg, #1e293b 0%, #ef4444 100%);
+}
+
+.slider-green {
+    background: linear-gradient(90deg, #1e293b 0%, #22c55e 100%);
+}
+
+.slider-blue {
+    background: linear-gradient(90deg, #1e293b 0%, #3b82f6 100%);
+}
+
+.options-presets-row {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    padding-top: 6px;
+    gap: 6px;
+    padding-top: 7px;
+    border-top: 1px solid rgba(148, 163, 184, 0.1);
 }
 
-.btn-toggle {
-    padding: 4px 12px;
-    border-radius: 4px;
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
+.preset-label {
+    font-size: 0.65rem;
     font-weight: 700;
-    cursor: pointer;
-    border: 1px solid #2a3546;
-    background: #121821;
-    color: #7c8b9e;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-right: 4px;
 }
 
-.btn-toggle.active {
-    background: linear-gradient(180deg, #1f2836 0%, #151c26 100%);
-    border-color: #354358;
-    color: #e2e8f0;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.45);
+.btn-compact {
+    padding: 5px 10px !important;
+    font-size: 0.68rem !important;
 }
 
 .options-action-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(0, 229, 255, 0.08);
+    gap: 6px;
+    padding-top: 7px;
+    border-top: 1px solid rgba(148, 163, 184, 0.1);
 }
 
-/* Detections Inspector Card */
+/* Live Colour Preview & Detections Inspector Card */
 .options-detections-card {
     display: flex;
     flex-direction: column;
+    gap: 8px;
     min-height: 0;
-    max-height: 230px;
+    max-height: 295px;
+}
+
+.options-preview-wrap {
+    flex: 1;
+    min-height: 150px;
+    background: #03050a;
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.options-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
 }
 
 .detected-chips-container {
     display: flex;
     flex-wrap: wrap;
-    gap: 7px;
+    gap: 6px;
+    max-height: 60px;
     overflow-y: auto;
     align-content: flex-start;
     padding-right: 4px;

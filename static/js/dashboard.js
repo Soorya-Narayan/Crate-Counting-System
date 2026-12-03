@@ -55,6 +55,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const viewMonitor = document.getElementById('viewMonitor');
     const viewOptions = document.getElementById('viewOptions');
 
+    // Video Feeds
+    const liveVideoFeed = document.getElementById('liveVideoFeed');
+    const optionsVideoPreview = document.getElementById('optionsVideoPreview');
+
     function switchView(viewName) {
         const isMonitor = viewName === 'monitor';
         if (viewMonitor) viewMonitor.classList.toggle('active', isMonitor);
@@ -62,7 +66,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnNavMonitor) btnNavMonitor.classList.toggle('active', isMonitor);
         if (btnNavOptions) btnNavOptions.classList.toggle('active', !isMonitor);
         if (!isMonitor) {
+            if (optionsVideoPreview && !optionsVideoPreview.getAttribute('src')) {
+                optionsVideoPreview.src = `/video_feed?preview=${Date.now()}`;
+            }
             fetchShiftHistory();
+        } else if (optionsVideoPreview && optionsVideoPreview.getAttribute('src')) {
+            optionsVideoPreview.removeAttribute('src');
         }
     }
 
@@ -74,21 +83,38 @@ document.addEventListener('DOMContentLoaded', () => {
     const telemetryFps = document.getElementById('telemetryFps');
     const telemetryExp = document.getElementById('telemetryExp');
 
-    // Video Feed
-    const liveVideoFeed = document.getElementById('liveVideoFeed');
-
-    // Lens & Sensor Calibration Sliders (inside Options tab)
+    // Lens & Colour Correction Sliders (inside Options tab)
     const exposureRange = document.getElementById('exposureRange');
     const exposureVal = document.getElementById('exposureVal');
     const brightnessRange = document.getElementById('brightnessRange');
     const brightnessVal = document.getElementById('brightnessVal');
     const contrastRange = document.getElementById('contrastRange');
     const contrastVal = document.getElementById('contrastVal');
+    const gammaRange = document.getElementById('gammaRange');
+    const gammaVal = document.getElementById('gammaVal');
     const saturationRange = document.getElementById('saturationRange');
     const saturationVal = document.getElementById('saturationVal');
+    const tempRange = document.getElementById('tempRange');
+    const tempVal = document.getElementById('tempVal');
+    const tintRange = document.getElementById('tintRange');
+    const tintVal = document.getElementById('tintVal');
+    const hueRange = document.getElementById('hueRange');
+    const hueVal = document.getElementById('hueVal');
+    const redGainRange = document.getElementById('redGainRange');
+    const redGainVal = document.getElementById('redGainVal');
+    const greenGainRange = document.getElementById('greenGainRange');
+    const greenGainVal = document.getElementById('greenGainVal');
+    const blueGainRange = document.getElementById('blueGainRange');
+    const blueGainVal = document.getElementById('blueGainVal');
     const awbToggle = document.getElementById('awbToggle');
     const confRange = document.getElementById('confRange');
     const confVal = document.getElementById('confVal');
+
+    // Colour Presets
+    const btnPresetDairy = document.getElementById('btnPresetDairy');
+    const btnPresetNeutral = document.getElementById('btnPresetNeutral');
+    const btnPresetWarm = document.getElementById('btnPresetWarm');
+    const btnPresetCool = document.getElementById('btnPresetCool');
 
     // Action & Toggle Buttons
     const btnTogglePouches = document.getElementById('btnTogglePouches');
@@ -261,29 +287,59 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        // 6. Sync Calibration Sliders
+        // 6. Sync Calibration & Colour Correction Sliders
         if (!isInteracting) {
             if (exposureRange && exposureVal && data.exposure_ms !== undefined) {
                 exposureRange.value = data.exposure_ms;
                 exposureVal.textContent = Math.round(data.exposure_ms);
             }
             const lens = data.lens_settings || {};
+            const fmtSigned = (v) => (v > 0 ? `+${Math.round(v)}` : `${Math.round(v)}`);
             if (brightnessRange && brightnessVal && lens.brightness !== undefined) {
                 brightnessRange.value = lens.brightness;
-                brightnessVal.textContent = (lens.brightness >= 0 ? '+' : '') + Math.round(lens.brightness);
+                brightnessVal.textContent = fmtSigned(lens.brightness);
             }
             if (contrastRange && contrastVal && lens.contrast !== undefined) {
                 contrastRange.value = lens.contrast;
-                contrastVal.textContent = lens.contrast.toFixed(2);
+                contrastVal.textContent = Number(lens.contrast).toFixed(2);
+            }
+            if (gammaRange && gammaVal && lens.gamma !== undefined) {
+                gammaRange.value = lens.gamma;
+                gammaVal.textContent = Number(lens.gamma).toFixed(2);
             }
             if (saturationRange && saturationVal && lens.saturation !== undefined) {
                 saturationRange.value = lens.saturation;
-                saturationVal.textContent = lens.saturation.toFixed(2);
+                saturationVal.textContent = Number(lens.saturation).toFixed(2);
+            }
+            if (tempRange && tempVal && lens.temperature !== undefined) {
+                tempRange.value = lens.temperature;
+                tempVal.textContent = fmtSigned(lens.temperature);
+            }
+            if (tintRange && tintVal && lens.tint !== undefined) {
+                tintRange.value = lens.tint;
+                tintVal.textContent = fmtSigned(lens.tint);
+            }
+            if (hueRange && hueVal && lens.hue_shift !== undefined) {
+                hueRange.value = lens.hue_shift;
+                hueVal.textContent = fmtSigned(lens.hue_shift);
+            }
+            if (redGainRange && redGainVal && lens.red_gain !== undefined) {
+                redGainRange.value = lens.red_gain;
+                redGainVal.textContent = Number(lens.red_gain).toFixed(2);
+            }
+            if (greenGainRange && greenGainVal && lens.green_gain !== undefined) {
+                greenGainRange.value = lens.green_gain;
+                greenGainVal.textContent = Number(lens.green_gain).toFixed(2);
+            }
+            if (blueGainRange && blueGainVal && lens.blue_gain !== undefined) {
+                blueGainRange.value = lens.blue_gain;
+                blueGainVal.textContent = Number(lens.blue_gain).toFixed(2);
             }
             if (awbToggle && lens.auto_wb !== undefined) {
                 autoWbState = Boolean(lens.auto_wb);
-                awbToggle.textContent = autoWbState ? 'ON' : 'OFF';
+                awbToggle.textContent = autoWbState ? 'Auto WB: ON' : 'Auto WB: OFF';
                 awbToggle.classList.toggle('active', autoWbState);
+                awbToggle.classList.toggle('inactive', !autoWbState);
             }
         }
 
@@ -336,8 +392,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // =========================================================================
-    // CALIBRATION & SENSOR CONTROLS
+    // CALIBRATION & LIVE COLOUR CORRECTION CONTROLS
     // =========================================================================
+    let lensThrottleTimer = null;
+    let pendingLensPatch = {};
+
     async function updateLensSettings(patch) {
         try {
             await fetch('/api/set_lens', {
@@ -349,6 +408,38 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('Error updating lens settings:', e);
         }
     }
+
+    function queueLiveLensUpdate(patch) {
+        Object.assign(pendingLensPatch, patch);
+        if (!lensThrottleTimer) {
+            lensThrottleTimer = setTimeout(async () => {
+                const toSend = { ...pendingLensPatch };
+                pendingLensPatch = {};
+                lensThrottleTimer = null;
+                await updateLensSettings(toSend);
+            }, 90);
+        }
+    }
+
+    function bindLensSlider(rangeEl, valEl, key, formatFn) {
+        if (!rangeEl || !valEl) return;
+        rangeEl.addEventListener('input', (e) => {
+            isInteracting = true;
+            const num = parseFloat(e.target.value);
+            valEl.textContent = formatFn(num);
+            queueLiveLensUpdate({ [key]: num });
+        });
+        rangeEl.addEventListener('change', async (e) => {
+            isInteracting = false;
+            const num = parseFloat(e.target.value);
+            valEl.textContent = formatFn(num);
+            await updateLensSettings({ [key]: num });
+            fetchStatus();
+        });
+    }
+
+    const fmtSignedInt = (v) => (v > 0 ? `+${Math.round(v)}` : `${Math.round(v)}`);
+    const fmtDec2 = (v) => Number(v).toFixed(2);
 
     if (exposureRange && exposureVal) {
         exposureRange.addEventListener('input', (e) => {
@@ -366,48 +457,23 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    if (brightnessRange && brightnessVal) {
-        brightnessRange.addEventListener('input', (e) => {
-            isInteracting = true;
-            const val = parseInt(e.target.value);
-            brightnessVal.textContent = (val >= 0 ? '+' : '') + val;
-        });
-        brightnessRange.addEventListener('change', async (e) => {
-            isInteracting = false;
-            await updateLensSettings({ brightness: parseFloat(e.target.value) });
-            fetchStatus();
-        });
-    }
-
-    if (contrastRange && contrastVal) {
-        contrastRange.addEventListener('input', (e) => {
-            isInteracting = true;
-            contrastVal.textContent = parseFloat(e.target.value).toFixed(2);
-        });
-        contrastRange.addEventListener('change', async (e) => {
-            isInteracting = false;
-            await updateLensSettings({ contrast: parseFloat(e.target.value) });
-            fetchStatus();
-        });
-    }
-
-    if (saturationRange && saturationVal) {
-        saturationRange.addEventListener('input', (e) => {
-            isInteracting = true;
-            saturationVal.textContent = parseFloat(e.target.value).toFixed(2);
-        });
-        saturationRange.addEventListener('change', async (e) => {
-            isInteracting = false;
-            await updateLensSettings({ saturation: parseFloat(e.target.value) });
-            fetchStatus();
-        });
-    }
+    bindLensSlider(brightnessRange, brightnessVal, 'brightness', fmtSignedInt);
+    bindLensSlider(contrastRange, contrastVal, 'contrast', fmtDec2);
+    bindLensSlider(gammaRange, gammaVal, 'gamma', fmtDec2);
+    bindLensSlider(saturationRange, saturationVal, 'saturation', fmtDec2);
+    bindLensSlider(tempRange, tempVal, 'temperature', fmtSignedInt);
+    bindLensSlider(tintRange, tintVal, 'tint', fmtSignedInt);
+    bindLensSlider(hueRange, hueVal, 'hue_shift', fmtSignedInt);
+    bindLensSlider(redGainRange, redGainVal, 'red_gain', fmtDec2);
+    bindLensSlider(greenGainRange, greenGainVal, 'green_gain', fmtDec2);
+    bindLensSlider(blueGainRange, blueGainVal, 'blue_gain', fmtDec2);
 
     if (awbToggle) {
         awbToggle.addEventListener('click', async () => {
             autoWbState = !autoWbState;
-            awbToggle.textContent = autoWbState ? 'ON' : 'OFF';
+            awbToggle.textContent = autoWbState ? 'Auto WB: ON' : 'Auto WB: OFF';
             awbToggle.classList.toggle('active', autoWbState);
+            awbToggle.classList.toggle('inactive', !autoWbState);
             await updateLensSettings({ auto_wb: autoWbState });
             fetchStatus();
         });
@@ -427,28 +493,52 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    const COLOR_PRESETS = {
+        dairy: {
+            brightness: 5, contrast: 1.18, gamma: 0.85, saturation: 1.35,
+            temperature: 0, tint: 0, hue_shift: 0,
+            red_gain: 1.00, green_gain: 1.00, blue_gain: 1.00, auto_wb: true
+        },
+        neutral: {
+            brightness: 0, contrast: 1.00, gamma: 1.00, saturation: 1.00,
+            temperature: 0, tint: 0, hue_shift: 0,
+            red_gain: 1.00, green_gain: 1.00, blue_gain: 1.00, auto_wb: false
+        },
+        warm: {
+            brightness: 4, contrast: 1.12, gamma: 0.90, saturation: 1.25,
+            temperature: 18, tint: 2, hue_shift: 0,
+            red_gain: 1.08, green_gain: 1.00, blue_gain: 0.92, auto_wb: false
+        },
+        cool: {
+            brightness: 4, contrast: 1.15, gamma: 0.88, saturation: 1.20,
+            temperature: -18, tint: -2, hue_shift: 0,
+            red_gain: 0.92, green_gain: 1.00, blue_gain: 1.08, auto_wb: false
+        }
+    };
+
+    async function applyColorPreset(presetKey) {
+        const p = COLOR_PRESETS[presetKey];
+        if (!p) return;
+        await updateLensSettings(p);
+        fetchStatus();
+    }
+
+    if (btnPresetDairy) btnPresetDairy.addEventListener('click', () => applyColorPreset('dairy'));
+    if (btnPresetNeutral) btnPresetNeutral.addEventListener('click', () => applyColorPreset('neutral'));
+    if (btnPresetWarm) btnPresetWarm.addEventListener('click', () => applyColorPreset('warm'));
+    if (btnPresetCool) btnPresetCool.addEventListener('click', () => applyColorPreset('cool'));
+
     if (btnResetLens) {
         btnResetLens.addEventListener('click', async () => {
             if (exposureRange && exposureVal) { exposureRange.value = 30; exposureVal.textContent = '30'; }
-            if (brightnessRange && brightnessVal) { brightnessRange.value = 5; brightnessVal.textContent = '+5'; }
-            if (contrastRange && contrastVal) { contrastRange.value = 1.18; contrastVal.textContent = '1.18'; }
-            if (saturationRange && saturationVal) { saturationRange.value = 1.35; saturationVal.textContent = '1.35'; }
             if (confRange && confVal) { confRange.value = 38; confVal.textContent = '38'; }
-            autoWbState = true;
-            if (awbToggle) { awbToggle.textContent = 'ON'; awbToggle.classList.add('active'); }
 
             await fetch('/api/set_exposure', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ exposure_ms: 30.0 })
             });
-            await updateLensSettings({
-                brightness: 5,
-                contrast: 1.18,
-                saturation: 1.35,
-                gamma: 0.85,
-                auto_wb: true
-            });
+            await updateLensSettings(COLOR_PRESETS.dairy);
             await fetch('/api/set_confidence', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

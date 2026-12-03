@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/style.css?v=2.3">
+    <link rel="stylesheet" href="/static/css/style.css?v=2.4">
 </head>
 <body>
     <!-- Minimalist Industrial Boot / Refresh Splash Screen -->
@@ -156,10 +156,10 @@
                  ============================================================ -->
             <div id="viewOptions" class="view-pane">
                 <div class="options-grid">
-                    <!-- Top Left: Optical & Sensor Calibration -->
+                    <!-- Top Left: Optical & Colour Correction -->
                     <section class="panel-card options-calibration-card">
                         <div class="panel-header-compact">
-                            <h4>OPTICAL &amp; SENSOR CALIBRATION</h4>
+                            <h4>OPTICAL &amp; COLOUR CORRECTION</h4>
                             <div class="options-meta-pills font-mono">
                                 <span id="telemetryFps">-- FPS</span>
                                 <span class="meta-dot"></span>
@@ -175,45 +175,87 @@
 
                             <div class="ribbon-item">
                                 <label for="brightnessRange">Brightness <span id="brightnessVal" class="font-mono val-cyan">+5</span></label>
-                                <input type="range" id="brightnessRange" min="-30" max="40" value="5" step="2" class="range-slider">
+                                <input type="range" id="brightnessRange" min="-40" max="40" value="5" step="1" class="range-slider">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="contrastRange">Contrast <span class="font-mono val-cyan"><span id="contrastVal">1.18</span>x</span></label>
-                                <input type="range" id="contrastRange" min="0.7" max="1.8" value="1.18" step="0.05" class="range-slider">
+                                <input type="range" id="contrastRange" min="0.60" max="1.90" value="1.18" step="0.02" class="range-slider">
+                            </div>
+
+                            <div class="ribbon-item">
+                                <label for="gammaRange">Gamma <span class="font-mono val-cyan" id="gammaVal">0.85</span></label>
+                                <input type="range" id="gammaRange" min="0.45" max="1.80" value="0.85" step="0.02" class="range-slider">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="saturationRange">Saturation <span class="font-mono val-cyan"><span id="saturationVal">1.35</span>x</span></label>
-                                <input type="range" id="saturationRange" min="0.5" max="2.4" value="1.35" step="0.05" class="range-slider">
+                                <input type="range" id="saturationRange" min="0.00" max="2.40" value="1.35" step="0.05" class="range-slider">
+                            </div>
+
+                            <div class="ribbon-item">
+                                <label for="tempRange">Temperature <span class="font-mono val-cyan" id="tempVal">0</span></label>
+                                <input type="range" id="tempRange" min="-50" max="50" value="0" step="1" class="range-slider slider-temp">
+                            </div>
+
+                            <div class="ribbon-item">
+                                <label for="tintRange">Tint <span class="font-mono val-cyan" id="tintVal">0</span></label>
+                                <input type="range" id="tintRange" min="-50" max="50" value="0" step="1" class="range-slider slider-tint">
+                            </div>
+
+                            <div class="ribbon-item">
+                                <label for="hueRange">Hue Shift <span class="font-mono val-cyan"><span id="hueVal">0</span>&deg;</span></label>
+                                <input type="range" id="hueRange" min="-30" max="30" value="0" step="1" class="range-slider">
+                            </div>
+
+                            <div class="ribbon-item">
+                                <label for="redGainRange">Red Gain <span class="font-mono val-red"><span id="redGainVal">1.00</span>x</span></label>
+                                <input type="range" id="redGainRange" min="0.50" max="1.80" value="1.00" step="0.02" class="range-slider slider-red">
+                            </div>
+
+                            <div class="ribbon-item">
+                                <label for="greenGainRange">Green Gain <span class="font-mono val-green"><span id="greenGainVal">1.00</span>x</span></label>
+                                <input type="range" id="greenGainRange" min="0.50" max="1.80" value="1.00" step="0.02" class="range-slider slider-green">
+                            </div>
+
+                            <div class="ribbon-item">
+                                <label for="blueGainRange">Blue Gain <span class="font-mono val-blue"><span id="blueGainVal">1.00</span>x</span></label>
+                                <input type="range" id="blueGainRange" min="0.50" max="1.80" value="1.00" step="0.02" class="range-slider slider-blue">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="confRange">AI Confidence <span class="font-mono val-magenta"><span id="confVal">38</span>%</span></label>
                                 <input type="range" id="confRange" min="15" max="75" value="38" step="1" class="range-slider slider-mexai">
                             </div>
+                        </div>
 
-                            <div class="ribbon-item toggle-item">
-                                <label for="awbToggle">Auto White Balance</label>
-                                <button id="awbToggle" class="btn-toggle active">ON</button>
-                            </div>
+                        <div class="options-presets-row">
+                            <span class="preset-label font-mono">PRESETS</span>
+                            <button id="btnPresetDairy" class="btn btn-compact" title="Tuned for Dairy Overhead LED Bar Light">Dairy LED</button>
+                            <button id="btnPresetNeutral" class="btn btn-compact" title="Flat Neutral Calibration (1.0x Gains)">Neutral</button>
+                            <button id="btnPresetWarm" class="btn btn-compact" title="Warmer Tone for Cool Industrial Lighting">Warm</button>
+                            <button id="btnPresetCool" class="btn btn-compact" title="Cooler Crisp White Balance">Cool</button>
+                            <button id="awbToggle" class="btn btn-compact active" title="Toggle Automatic Gray-World White Balance">Auto WB: ON</button>
                         </div>
 
                         <div class="options-action-row">
-                            <button id="btnTogglePouches" class="btn btn-detection btn-pouch active"><span>Pouches: ON</span></button>
-                            <button id="btnToggleCrates" class="btn btn-detection btn-crate active"><span>Crates: ON</span></button>
-                            <button id="btnToggleRoi" class="btn btn-secondary active"><span>Conveyor ROI: ON</span></button>
-                            <button id="btnRotateOptions" class="btn btn-secondary active" title="Rotate Camera View (0 / 90 / 180 / 270 deg)"><span>Rotate: 180&deg;</span></button>
-                            <button id="btnSnapshot" class="btn btn-secondary"><span>Capture Frame</span></button>
-                            <button id="btnResetLens" class="btn btn-secondary"><span>Reset Defaults</span></button>
+                            <button id="btnTogglePouches" class="btn btn-compact btn-detection btn-pouch active"><span>Pouches: ON</span></button>
+                            <button id="btnToggleCrates" class="btn btn-compact btn-detection btn-crate active"><span>Crates: ON</span></button>
+                            <button id="btnToggleRoi" class="btn btn-compact btn-secondary active"><span>Conveyor ROI: ON</span></button>
+                            <button id="btnRotateOptions" class="btn btn-compact btn-secondary active" title="Rotate Camera View (0 / 90 / 180 / 270 deg)"><span>Rotate: 180&deg;</span></button>
+                            <button id="btnSnapshot" class="btn btn-compact btn-secondary"><span>Capture Frame</span></button>
+                            <button id="btnResetLens" class="btn btn-compact btn-secondary"><span>Reset Defaults</span></button>
                         </div>
                     </section>
 
-                    <!-- Top Right: Live Detections Inspector -->
+                    <!-- Top Right: Live Colour Preview & Detections -->
                     <section class="panel-card options-detections-card">
                         <div class="panel-header-compact">
-                            <h4>LIVE OBJECT DETECTIONS</h4>
-                            <span class="panel-meta">Real-time frame classifications</span>
+                            <h4>LIVE COLOUR PREVIEW</h4>
+                            <span class="panel-meta">Real-time ISP output</span>
+                        </div>
+                        <div class="options-preview-wrap">
+                            <img id="optionsVideoPreview" src="" alt="Live Colour Preview" class="options-preview-img">
                         </div>
                         <div class="detected-chips-container" id="detectedChipsContainer">
                             <span class="empty-state">Awaiting crates or milk pouches on conveyor...</span>
@@ -301,6 +343,6 @@
     </div>
 
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=2.2"></script>
+    <script src="/static/js/dashboard.js?v=2.4"></script>
 </body>
 </html>
