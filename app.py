@@ -21,6 +21,7 @@ if __name__ == "__main__" and "--set-pin" in sys.argv:
 import signal
 import time
 import json
+import queue
 import logging
 import threading
 from typing import Dict, Any, List, Tuple, Optional
@@ -141,8 +142,12 @@ else:
     print(f"✓ Milma YOLO model ready [{inference_engine}] ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
 
 def _graceful_shutdown(signum, frame):
-    """Release Baumer CCP control and Hailo-8L PCIe vDMA cleanly on systemd stop/restart."""
-    logger.info(f"Received signal {signum} — releasing camera & Hailo NPU cleanly...")
+    """Flush queued DB audits and release Baumer CCP + Hailo-8L PCIe vDMA cleanly on stop/restart."""
+    logger.info(f"Received signal {signum} — draining DB writer queue & releasing hardware cleanly...")
+    try:
+        db_writer.shutdown(timeout_s=5.0)
+    except Exception as e:
+        logger.warning(f"Error draining DB writer on shutdown: {e}")
     try:
         if baumer_cam is not None:
             baumer_cam.disconnect()
@@ -366,7 +371,7 @@ def reconcile_totals_from_db() -> Dict[str, Any]:
         latest_telemetry["low_confidence_crates"] = c_low_conf
         latest_telemetry["last_audit_status"] = audit_status
         latest_telemetry["last_audit_class"] = audit_class
-        latest_telemetry["db_health"] = audit_retry_queue.get_status()
+        latest_telemetry["db_health"] = get_db_health_status()
 
     return dict(_last_committed_shift)
 
@@ -398,6 +403,119 @@ def persist_crossed_crate_event(ev: Dict[str, Any]) -> bool:
         return False
 
 
+class CrateAuditAsyncWriter:
+    """
+    Dedicated single-thread background DB writer fed by a queue.Queue.
+    Keeps SQLite synchronous=FULL + fsync completely off the video thread while
+    guaranteeing each crossed-crate event is persisted at most once and drained on
+    shutdown / shift boundaries.
+    """
+
+    def __init__(self, persist_fn) -> None:
+        self._persist_fn = persist_fn
+        self._queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+        self._write_lock = threading.Lock()
+        self._state_cond = threading.Condition()
+        self._pending_count: int = 0
+        self._thread: Optional[threading.Thread] = None
+        self._running: bool = False
+
+    def start(self) -> None:
+        with self._state_cond:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._running = True
+            self._thread = threading.Thread(
+                target=self._worker_loop, name="CrateAuditDBWriter", daemon=True
+            )
+            self._thread.start()
+
+    def enqueue(self, ev: Dict[str, Any]) -> None:
+        """Non-blocking enqueue from the video thread (never blocks on disk I/O)."""
+        payload = dict(ev)
+        with self._state_cond:
+            self._pending_count += 1
+        self._queue.put_nowait(payload)
+
+    def pending_count(self) -> int:
+        with self._state_cond:
+            return self._pending_count
+
+    def _process_one(self, payload: Dict[str, Any]) -> None:
+        with self._write_lock:
+            try:
+                self._persist_fn(payload)
+            except Exception as e:
+                logger.error(f"Unexpected DB writer error: {e}")
+
+    def _worker_loop(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                self._process_one(item)
+            finally:
+                self._queue.task_done()
+                with self._state_cond:
+                    if item is not None:
+                        self._pending_count = max(0, self._pending_count - 1)
+                    self._state_cond.notify_all()
+
+    def drain(self, timeout_s: float = 5.0) -> bool:
+        """
+        Wait until all currently queued events have been written (bounded by timeout_s).
+        If the worker thread is not running (e.g. unit-test mode), drains inline under _write_lock.
+        """
+        with self._state_cond:
+            worker_alive = self._thread is not None and self._thread.is_alive()
+
+        if not worker_alive:
+            while True:
+                try:
+                    item = self._queue.get_nowait()
+                except queue.Empty:
+                    return True
+                try:
+                    if item is not None:
+                        self._process_one(item)
+                finally:
+                    self._queue.task_done()
+                    with self._state_cond:
+                        if item is not None:
+                            self._pending_count = max(0, self._pending_count - 1)
+                        self._state_cond.notify_all()
+
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        with self._state_cond:
+            while self._pending_count > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._state_cond.wait(timeout=min(0.25, remaining))
+            return True
+
+    def shutdown(self, timeout_s: float = 5.0) -> bool:
+        """Drain queued events and stop the worker thread cleanly (bounded by timeout_s)."""
+        drained = self.drain(timeout_s=timeout_s)
+        with self._state_cond:
+            t = self._thread
+            self._running = False
+        if t is not None and t.is_alive():
+            self._queue.put_nowait(None)
+            t.join(timeout=min(2.0, max(0.2, float(timeout_s))))
+        return drained
+
+
+db_writer = CrateAuditAsyncWriter(persist_fn=persist_crossed_crate_event)
+
+
+def get_db_health_status() -> Dict[str, Any]:
+    st = audit_retry_queue.get_status()
+    st["in_flight_writes"] = db_writer.pending_count()
+    return st
+
+
 def flush_pending_crate_audits() -> Dict[str, Any]:
     """Drain any queued crate audits into SQLite and reconcile displayed totals."""
     res = audit_retry_queue.flush(shift_logger)
@@ -409,7 +527,7 @@ def flush_pending_crate_audits() -> Dict[str, Any]:
         reconcile_totals_from_db()
     else:
         with frame_cond:
-            latest_telemetry["db_health"] = audit_retry_queue.get_status()
+            latest_telemetry["db_health"] = get_db_health_status()
     return res
 
 
@@ -815,11 +933,19 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
 
     for ev in count_res["crossed_events"]:
         tracker_state["pulse_frames"] = 8
-        persist_crossed_crate_event(ev)
+        db_writer.enqueue(ev)
 
     if count_res["crossed_events"]:
-        # Re-read reconciled totals & verdict so live counters match SQLite even on DB write failure
+        # Keep displayed shift totals strictly reconciled with SQLite's last committed record;
+        # the async DB writer thread commits & updates totals milliseconds later without blocking video.
+        c_crates = int(_last_committed_shift.get("total_crates", 0))
+        c_pouches = int(_last_committed_shift.get("total_pouches", 0))
         with counting_lock:
+            counting_engine.sync_committed_totals(
+                total_crates=c_crates,
+                total_pouches=c_pouches,
+                last_crate=_last_committed_crate,
+            )
             count_res["total_counted_crates"] = counting_engine.total_counted_crates
             count_res["total_counted_pouches"] = counting_engine.total_counted_pouches
             if detect_pouches:
@@ -1336,10 +1462,11 @@ def video_capture_worker():
         time.sleep(1.0)
 
 
-# Launch video & DB retry worker threads (skipped in unit-test mode)
+# Launch DB writer, video capture & DB retry worker threads (skipped in unit-test mode)
 video_thread = None
 audit_retry_thread = None
 if not _SKIP_RUNTIME:
+    db_writer.start()
     video_thread = threading.Thread(target=video_capture_worker, daemon=True)
     video_thread.start()
     audit_retry_thread = threading.Thread(target=audit_retry_worker, daemon=True)
@@ -1410,7 +1537,7 @@ def get_status():
     with frame_cond:
         payload = dict(latest_telemetry)
     payload["auth"] = auth_manager.get_public_status(session, client_ip=request.remote_addr or "")
-    payload["db_health"] = audit_retry_queue.get_status()
+    payload["db_health"] = get_db_health_status()
     return jsonify(payload)
 
 
@@ -1842,7 +1969,8 @@ def toggle_detection():
 def reset_tripwire():
     """Closes active shift into SQLite history and starts a fresh shift counter."""
     global tracker_state, _last_committed_shift, _last_committed_crate
-    # Flush any pending DB writes before rotating the shift
+    # Drain in-flight async DB writer queue and any pending retries before rotating shift
+    db_writer.drain(timeout_s=5.0)
     if audit_retry_queue.get_status()["pending_count"] > 0:
         flush_pending_crate_audits()
     data = request.json or {}
@@ -1870,6 +1998,7 @@ def reset_tripwire():
 def reset_all_shift_data():
     """Completely clears all shift logs, crate audits, and live screen counters to start fresh."""
     global tracker_state, _last_committed_shift, _last_committed_crate
+    db_writer.drain(timeout_s=5.0)
     audit_retry_queue.clear()
     fresh_shift = shift_logger.reset_all_data()
     _last_committed_shift = dict(fresh_shift)
