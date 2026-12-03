@@ -7,6 +7,17 @@ Baumer GigE Machine Vision Camera + Ultralytics YOLOv8 + Lens ISP Pipeline
 
 import os
 import sys
+
+# Handle CLI supervisor PIN setup BEFORE importing/initializing Hailo, YOLO, or camera threads
+if __name__ == "__main__" and "--set-pin" in sys.argv:
+    from auth import run_set_pin_cli
+    sys.exit(
+        run_set_pin_cli(
+            auth_path=os.environ.get("VISION_AUTH_PATH", "data/auth.json"),
+            secret_path=os.environ.get("VISION_SECRET_KEY_PATH", "data/secret.key"),
+        )
+    )
+
 import signal
 import time
 import json
@@ -16,9 +27,10 @@ from typing import Dict, Any, List, Tuple, Optional
 
 import cv2
 import numpy as np
-from flask import Flask, render_template, Response, jsonify, request
+from flask import Flask, render_template, Response, jsonify, request, session
 from ultralytics import YOLO
 
+from auth import PIN_NOT_CONFIGURED_MSG, SupervisorAuthManager, register_auth_routes
 from baumer_camera import BaumerCamera
 from counting import CrateCountingEngine
 from shift_logger import ShiftLogger
@@ -42,6 +54,25 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("MilmaVision")
 
 app = Flask(__name__)
+
+# Supervisor PIN Access Control (salted PBKDF2 hash + persisted secret key + live mtime reload)
+AUTH_FILE_PATH = os.environ.get("VISION_AUTH_PATH", "data/auth.json")
+SECRET_KEY_PATH = os.environ.get("VISION_SECRET_KEY_PATH", "data/secret.key")
+auth_manager = SupervisorAuthManager(
+    auth_path=AUTH_FILE_PATH,
+    secret_path=SECRET_KEY_PATH,
+)
+app.secret_key = auth_manager.secret_key
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+require_supervisor = auth_manager.require_supervisor
+register_auth_routes(app, auth_manager)
+
+if not auth_manager.is_pin_configured():
+    logger.warning("=" * 76)
+    logger.warning("SECURITY WARNING: %s", PIN_NOT_CONFIGURED_MSG)
+    logger.warning("All state-changing API endpoints will return HTTP 403 until a PIN is set.")
+    logger.warning("=" * 76)
 
 # ==============================================================================
 # GLOBAL CONFIGURATION & TUNING PARAMETERS
@@ -83,20 +114,26 @@ elif os.path.exists("milma_best.pt"):
 else:
     custom_weights = "yolov8n.pt"
 
-print(f"Loading custom Milma YOLO model from: {custom_weights}...")
-if custom_weights.endswith(".hef"):
-    try:
-        yolo_model = HailoYOLODetector(custom_weights)
-        inference_engine = "HAILO-8L NPU"
-    except Exception as hailo_err:
-        logger.warning(f"Hailo-8L NPU init failed ({hailo_err}); failing over cleanly to NCNN/PyTorch so dashboard stays online!")
-        fallback_weights = "milma_best_ncnn_model" if os.path.isdir("milma_best_ncnn_model") else ("milma_best.pt" if os.path.exists("milma_best.pt") else "yolov8n.pt")
-        yolo_model = YOLO(fallback_weights, task="detect")
-        inference_engine = "NCNN ARM64 (FAILOVER)" if fallback_weights.endswith("_ncnn_model") else "PYTORCH (FAILOVER)"
+_SKIP_RUNTIME = os.environ.get("VISION_SKIP_RUNTIME", "0") == "1"
+
+if _SKIP_RUNTIME:
+    yolo_model = None
+    inference_engine = "TEST_STUB"
 else:
-    yolo_model = YOLO(custom_weights, task="detect")
-    inference_engine = "NCNN ARM64" if custom_weights.endswith("_ncnn_model") else "PYTORCH"
-print(f"✓ Milma YOLO model ready [{inference_engine}] ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
+    print(f"Loading custom Milma YOLO model from: {custom_weights}...")
+    if custom_weights.endswith(".hef"):
+        try:
+            yolo_model = HailoYOLODetector(custom_weights)
+            inference_engine = "HAILO-8L NPU"
+        except Exception as hailo_err:
+            logger.warning(f"Hailo-8L NPU init failed ({hailo_err}); failing over cleanly to NCNN/PyTorch so dashboard stays online!")
+            fallback_weights = "milma_best_ncnn_model" if os.path.isdir("milma_best_ncnn_model") else ("milma_best.pt" if os.path.exists("milma_best.pt") else "yolov8n.pt")
+            yolo_model = YOLO(fallback_weights, task="detect")
+            inference_engine = "NCNN ARM64 (FAILOVER)" if fallback_weights.endswith("_ncnn_model") else "PYTORCH (FAILOVER)"
+    else:
+        yolo_model = YOLO(custom_weights, task="detect")
+        inference_engine = "NCNN ARM64" if custom_weights.endswith("_ncnn_model") else "PYTORCH"
+    print(f"✓ Milma YOLO model ready [{inference_engine}] ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
 
 def _graceful_shutdown(signum, frame):
     """Release Baumer CCP control and Hailo-8L PCIe vDMA cleanly on systemd stop/restart."""
@@ -1198,9 +1235,11 @@ def video_capture_worker():
         time.sleep(1.0)
 
 
-# Launch video worker thread
-video_thread = threading.Thread(target=video_capture_worker, daemon=True)
-video_thread.start()
+# Launch video worker thread (skipped in unit-test mode)
+video_thread = None
+if not _SKIP_RUNTIME:
+    video_thread = threading.Thread(target=video_capture_worker, daemon=True)
+    video_thread.start()
 
 
 # ==============================================================================
@@ -1265,10 +1304,13 @@ def single_frame():
 def get_status():
     """Returns live telemetry, lens adjustments, detected objects, and color counts."""
     with frame_cond:
-        return jsonify(dict(latest_telemetry))
+        payload = dict(latest_telemetry)
+    payload["auth"] = auth_manager.get_public_status(session, client_ip=request.remote_addr or "")
+    return jsonify(payload)
 
 
 @app.route('/api/set_source', methods=['POST'])
+@require_supervisor
 def set_source():
     """Toggle between physical Baumer camera, Mac webcam, and simulated test feed."""
     global camera_source
@@ -1281,6 +1323,7 @@ def set_source():
 
 
 @app.route('/api/set_exposure', methods=['POST'])
+@require_supervisor
 def set_exposure():
     """Adjusts exposure time of the Baumer GigE camera in milliseconds."""
     global baumer_exposure_ms
@@ -1299,6 +1342,7 @@ def set_exposure():
 
 
 @app.route('/api/set_rotation', methods=['POST'])
+@require_supervisor
 def set_rotation():
     """Sets or steps camera orientation (0, 90, 180, 270 deg) and persists across reboots."""
     global camera_rotation
@@ -1318,6 +1362,7 @@ def set_rotation():
 
 
 @app.route('/api/set_confidence', methods=['POST'])
+@require_supervisor
 def set_confidence():
     """Sets YOLO detection confidence cutoff."""
     global confidence_cutoff
@@ -1328,6 +1373,7 @@ def set_confidence():
 
 
 @app.route('/api/set_lens', methods=['POST'])
+@require_supervisor
 def set_lens():
     """Adjusts & persists real-time lens ISP and manual colour correction settings."""
     data = request.json or {}
@@ -1367,6 +1413,7 @@ def api_wb_state():
 
 
 @app.route('/api/wb/mode', methods=['POST'])
+@require_supervisor
 def api_wb_mode():
     """Switch WB mode between LOCKED (production), MANUAL, and AUTO (assist only)."""
     global wb_state, wb_auto_gains
@@ -1386,6 +1433,7 @@ def api_wb_mode():
 
 
 @app.route('/api/wb/calibrate', methods=['POST'])
+@require_supervisor
 def api_wb_calibrate():
     """
     Reference patch calibration over N raw pre-WB frames (default 15):
@@ -1455,6 +1503,7 @@ def api_wb_calibrate():
 
 
 @app.route('/api/wb/lock_current', methods=['POST'])
+@require_supervisor
 def api_wb_lock_current():
     """Freezes the current AUTO (or MANUAL) WB gains into a saved LOCKED SQLite profile."""
     global wb_state
@@ -1485,6 +1534,7 @@ def api_wb_lock_current():
 
 
 @app.route('/api/wb/auto_lock', methods=['POST'])
+@require_supervisor
 def api_wb_auto_lock():
     """
     One-push Auto WB Assist -> Lock:
@@ -1555,6 +1605,7 @@ def api_wb_auto_lock():
 
 
 @app.route('/api/wb/select_profile', methods=['POST'])
+@require_supervisor
 def api_wb_select_profile():
     """Selects a saved SQLite calibration profile and locks WB to it."""
     global wb_state
@@ -1576,6 +1627,7 @@ def api_wb_select_profile():
 
 
 @app.route('/api/wb/profiles/<int:profile_id>', methods=['DELETE'])
+@require_supervisor
 def api_wb_delete_profile(profile_id: int):
     """Deletes a specific saved WB profile (never called by Reset Defaults or Reset All Data)."""
     global wb_state
@@ -1586,6 +1638,7 @@ def api_wb_delete_profile(profile_id: int):
 
 
 @app.route('/api/wb/preset', methods=['POST'])
+@require_supervisor
 def api_wb_preset():
     """Applies a built-in preset re-expressed as a gain + tone profile (without deleting saved profiles)."""
     global wb_state
@@ -1613,6 +1666,7 @@ def api_wb_preset():
 
 
 @app.route('/api/wb/config', methods=['POST'])
+@require_supervisor
 def api_wb_config():
     """Updates legacy_pipeline fallback flag, AUTO background-only ROI, and drift monitoring tile."""
     global wb_state, wb_drift_status, wb_last_drift_check
@@ -1640,6 +1694,7 @@ def api_wb_config():
 
 
 @app.route('/api/toggle_roi', methods=['POST'])
+@require_supervisor
 def toggle_roi():
     """Toggle conveyor inspection ROI on/off."""
     global roi_settings
@@ -1652,6 +1707,7 @@ def toggle_roi():
 
 
 @app.route('/api/toggle_detection', methods=['POST'])
+@require_supervisor
 def toggle_detection():
     """Toggle pouch or crate detection & count engine on/off."""
     global detection_filters
@@ -1677,6 +1733,7 @@ def toggle_detection():
 
 @app.route('/api/reset_tripwire', methods=['POST'])
 @app.route('/api/shift/new', methods=['POST'])
+@require_supervisor
 def reset_tripwire():
     """Closes active shift into SQLite history and starts a fresh shift counter."""
     global tracker_state
@@ -1699,6 +1756,7 @@ def reset_tripwire():
 
 
 @app.route('/api/shift/reset_all', methods=['POST'])
+@require_supervisor
 def reset_all_shift_data():
     """Completely clears all shift logs, crate audits, and live screen counters to start fresh."""
     global tracker_state

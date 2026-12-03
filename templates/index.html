@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/style.css?v=2.6">
+    <link rel="stylesheet" href="/static/css/style.css?v=2.7">
 </head>
 <body>
     <!-- Minimalist Industrial Boot / Refresh Splash Screen -->
@@ -54,9 +54,12 @@
             <div class="header-right">
                 <!-- Quick Detection Toggles -->
                 <div class="detection-toggle-group">
-                    <button id="btnQuickTogglePouches" class="btn-quick-toggle active" title="Toggle Pouch Detection & Count">Pouches: ON</button>
-                    <button id="btnQuickToggleCrates" class="btn-quick-toggle active" title="Toggle Crate Detection & Count">Crates: ON</button>
+                    <button id="btnQuickTogglePouches" class="btn-quick-toggle active" data-protected="true" title="Toggle Pouch Detection & Count">Pouches: ON</button>
+                    <button id="btnQuickToggleCrates" class="btn-quick-toggle active" data-protected="true" title="Toggle Crate Detection & Count">Crates: ON</button>
                 </div>
+
+                <!-- Supervisor PIN Lock / Unlock Control -->
+                <button id="btnAuthToggle" class="btn-quick-toggle auth-toggle-btn" title="Supervisor PIN Access Control">Locked</button>
 
                 <div class="clock-display" id="clockDisplay">--:--:--</div>
             </div>
@@ -144,9 +147,9 @@
                             <div class="quick-actions-grid">
                                 <button id="btnExportPdf" class="btn btn-export-pdf" title="Download Branded Per-Crate PDF Report">Export PDF</button>
                                 <button id="btnExportCsv" class="btn btn-export-csv" title="Download Per-Crate CSV Report">Export CSV</button>
-                                <button id="btnResetTripwire" class="btn btn-secondary" title="Archive Current Shift & Start New Shift">New Shift</button>
-                                <button id="btnResetAll" class="btn btn-danger" title="Clear All Counters and Shift History to Start Fresh">Reset</button>
-                                <button id="btnRotateView" class="btn btn-secondary active" title="Rotate Camera View (0 / 90 / 180 / 270 deg)">Rotate: 180&deg;</button>
+                                <button id="btnResetTripwire" class="btn btn-secondary" data-protected="true" title="Archive Current Shift & Start New Shift">New Shift</button>
+                                <button id="btnResetAll" class="btn btn-danger" data-protected="true" title="Clear All Counters and Shift History to Start Fresh">Reset</button>
+                                <button id="btnRotateView" class="btn btn-secondary active" data-protected="true" title="Rotate Camera View (0 / 90 / 180 / 270 deg)">Rotate: 180&deg;</button>
                                 <button id="btnFullscreen" class="btn btn-secondary" title="Toggle Fullscreen Video">Fullscreen</button>
                             </div>
                         </section>
@@ -176,95 +179,95 @@
                         <div class="wb-control-bar">
                             <div class="wb-mode-group">
                                 <span class="preset-label font-mono">WB MODE</span>
-                                <button id="btnWbModeLocked" class="btn btn-compact active" data-wb-mode="LOCKED" title="Production mode: locked to saved SQLite calibration profile">Locked</button>
-                                <button id="btnWbModeManual" class="btn btn-compact" data-wb-mode="MANUAL" title="Manual R/G/B gains and Temperature/Tint sliders">Manual</button>
-                                <button id="btnWbModeAuto" class="btn btn-compact" data-wb-mode="AUTO" title="Assist only: Shades-of-Grey p=6 with temporal EMA smoothing">Auto (Assist)</button>
-                                <button id="btnWbLockCurrent" class="btn btn-compact" title="Lock Auto Assist WB into a saved LOCKED profile (or run one-push Auto &amp; Lock)">Auto &amp; Lock</button>
+                                <button id="btnWbModeLocked" class="btn btn-compact active" data-wb-mode="LOCKED" data-protected="true" title="Production mode: locked to saved SQLite calibration profile">Locked</button>
+                                <button id="btnWbModeManual" class="btn btn-compact" data-wb-mode="MANUAL" data-protected="true" title="Manual R/G/B gains and Temperature/Tint sliders">Manual</button>
+                                <button id="btnWbModeAuto" class="btn btn-compact" data-wb-mode="AUTO" data-protected="true" title="Assist only: Shades-of-Grey p=6 with temporal EMA smoothing">Auto (Assist)</button>
+                                <button id="btnWbLockCurrent" class="btn btn-compact" data-protected="true" title="Lock Auto Assist WB into a saved LOCKED profile (or run one-push Auto &amp; Lock)">Auto &amp; Lock</button>
                             </div>
                             <div class="wb-profile-group">
-                                <select id="wbProfileSelect" class="wb-select font-mono" title="Select Saved Calibration Profile">
+                                <select id="wbProfileSelect" class="wb-select font-mono" data-protected="true" title="Select Saved Calibration Profile">
                                     <option value="">Uncalibrated (Neutral 1,1,1)</option>
                                 </select>
-                                <button id="btnWbDeleteProfile" class="btn btn-compact" title="Delete selected saved WB profile">Delete</button>
-                                <button id="btnWbLegacyToggle" class="btn btn-compact" title="Fallback toggle: revert to legacy post-tone colour pipeline">Pipeline: Linear</button>
+                                <button id="btnWbDeleteProfile" class="btn btn-compact" data-protected="true" title="Delete selected saved WB profile">Delete</button>
+                                <button id="btnWbLegacyToggle" class="btn btn-compact" data-protected="true" title="Fallback toggle: revert to legacy post-tone colour pipeline">Pipeline: Linear</button>
                             </div>
                         </div>
 
                         <div class="ribbon-controls-grid">
                             <div class="ribbon-item">
                                 <label for="exposureRange">Exposure <span class="font-mono val-cyan"><span id="exposureVal">30</span> ms</span></label>
-                                <input type="range" id="exposureRange" min="5" max="80" value="30" step="5" class="range-slider">
+                                <input type="range" id="exposureRange" min="5" max="80" value="30" step="5" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="brightnessRange">Brightness <span id="brightnessVal" class="font-mono val-cyan">+5</span></label>
-                                <input type="range" id="brightnessRange" min="-40" max="40" value="5" step="1" class="range-slider">
+                                <input type="range" id="brightnessRange" min="-40" max="40" value="5" step="1" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="contrastRange">Contrast <span class="font-mono val-cyan"><span id="contrastVal">1.18</span>x</span></label>
-                                <input type="range" id="contrastRange" min="0.60" max="1.90" value="1.18" step="0.02" class="range-slider">
+                                <input type="range" id="contrastRange" min="0.60" max="1.90" value="1.18" step="0.02" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="gammaRange">Gamma <span class="font-mono val-cyan" id="gammaVal">0.85</span></label>
-                                <input type="range" id="gammaRange" min="0.45" max="1.80" value="0.85" step="0.02" class="range-slider">
+                                <input type="range" id="gammaRange" min="0.45" max="1.80" value="0.85" step="0.02" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="saturationRange">Saturation <span class="font-mono val-cyan"><span id="saturationVal">1.35</span>x</span></label>
-                                <input type="range" id="saturationRange" min="0.00" max="2.40" value="1.35" step="0.05" class="range-slider">
+                                <input type="range" id="saturationRange" min="0.00" max="2.40" value="1.35" step="0.05" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapTempSlider">
                                 <label for="tempRange">Temperature <span class="font-mono val-cyan" id="tempVal">0</span></label>
-                                <input type="range" id="tempRange" min="-50" max="50" value="0" step="1" class="range-slider slider-temp">
+                                <input type="range" id="tempRange" min="-50" max="50" value="0" step="1" class="range-slider slider-temp" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapTintSlider">
                                 <label for="tintRange">Tint <span class="font-mono val-cyan" id="tintVal">0</span></label>
-                                <input type="range" id="tintRange" min="-50" max="50" value="0" step="1" class="range-slider slider-tint">
+                                <input type="range" id="tintRange" min="-50" max="50" value="0" step="1" class="range-slider slider-tint" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="hueRange">Hue Shift <span class="font-mono val-cyan"><span id="hueVal">0</span>&deg;</span></label>
-                                <input type="range" id="hueRange" min="-30" max="30" value="0" step="1" class="range-slider">
+                                <input type="range" id="hueRange" min="-30" max="30" value="0" step="1" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapRedSlider">
                                 <label for="redGainRange">Red Gain <span class="font-mono val-red"><span id="redGainVal">1.00</span>x</span></label>
-                                <input type="range" id="redGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-red">
+                                <input type="range" id="redGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-red" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapGreenSlider">
                                 <label for="greenGainRange">Green Gain <span class="font-mono val-green"><span id="greenGainVal">1.00</span>x</span></label>
-                                <input type="range" id="greenGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-green">
+                                <input type="range" id="greenGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-green" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapBlueSlider">
                                 <label for="blueGainRange">Blue Gain <span class="font-mono val-blue"><span id="blueGainVal">1.00</span>x</span></label>
-                                <input type="range" id="blueGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-blue">
+                                <input type="range" id="blueGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-blue" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
                                 <label for="confRange">AI Confidence <span class="font-mono val-magenta"><span id="confVal">38</span>%</span></label>
-                                <input type="range" id="confRange" min="15" max="75" value="38" step="1" class="range-slider slider-mexai">
+                                <input type="range" id="confRange" min="15" max="75" value="38" step="1" class="range-slider slider-mexai" data-protected="true">
                             </div>
                         </div>
 
                         <div class="options-presets-row">
                             <span class="preset-label font-mono">PRESETS</span>
-                            <button id="btnPresetDairy" class="btn btn-compact" title="Tuned for Dairy Overhead LED Bar Light">Dairy LED</button>
-                            <button id="btnPresetNeutral" class="btn btn-compact" title="Flat Neutral Calibration (1.0x Gains)">Neutral</button>
-                            <button id="btnPresetWarm" class="btn btn-compact" title="Warmer Tone Profile">Warm</button>
-                            <button id="btnPresetCool" class="btn btn-compact" title="Cooler Crisp Profile">Cool</button>
+                            <button id="btnPresetDairy" class="btn btn-compact" data-protected="true" title="Tuned for Dairy Overhead LED Bar Light">Dairy LED</button>
+                            <button id="btnPresetNeutral" class="btn btn-compact" data-protected="true" title="Flat Neutral Calibration (1.0x Gains)">Neutral</button>
+                            <button id="btnPresetWarm" class="btn btn-compact" data-protected="true" title="Warmer Tone Profile">Warm</button>
+                            <button id="btnPresetCool" class="btn btn-compact" data-protected="true" title="Cooler Crisp Profile">Cool</button>
                             <span class="preset-divider" aria-hidden="true"></span>
-                            <button id="btnTogglePouches" class="btn btn-compact btn-detection btn-pouch active"><span>Pouches: ON</span></button>
-                            <button id="btnToggleCrates" class="btn btn-compact btn-detection btn-crate active"><span>Crates: ON</span></button>
-                            <button id="btnToggleRoi" class="btn btn-compact btn-secondary active"><span>ROI: ON</span></button>
-                            <button id="btnRotateOptions" class="btn btn-compact btn-secondary active" title="Rotate Camera View (0 / 90 / 180 / 270 deg)"><span>Rotate: 180&deg;</span></button>
+                            <button id="btnTogglePouches" class="btn btn-compact btn-detection btn-pouch active" data-protected="true"><span>Pouches: ON</span></button>
+                            <button id="btnToggleCrates" class="btn btn-compact btn-detection btn-crate active" data-protected="true"><span>Crates: ON</span></button>
+                            <button id="btnToggleRoi" class="btn btn-compact btn-secondary active" data-protected="true"><span>ROI: ON</span></button>
+                            <button id="btnRotateOptions" class="btn btn-compact btn-secondary active" data-protected="true" title="Rotate Camera View (0 / 90 / 180 / 270 deg)"><span>Rotate: 180&deg;</span></button>
                             <button id="btnSnapshot" class="btn btn-compact btn-secondary"><span>Capture Frame</span></button>
-                            <button id="btnResetLens" class="btn btn-compact btn-secondary" title="Reset exposure & tone sliders (preserves saved WB profiles)"><span>Reset Defaults</span></button>
+                            <button id="btnResetLens" class="btn btn-compact btn-secondary" data-protected="true" title="Reset exposure & tone sliders (preserves saved WB profiles)"><span>Reset Defaults</span></button>
                         </div>
                     </section>
 
@@ -284,9 +287,9 @@
                         <!-- Calibration Controls & Before/After Feedback -->
                         <div class="wb-calib-row">
                             <input type="text" id="wbProfileNameInput" class="wb-input font-mono" value="Line 1 - Dairy LED" placeholder="Profile name..." maxlength="40">
-                            <button id="btnWbCalibrate" class="btn btn-compact" title="Sample 15 raw frames on drawn patch & lock calibrated WB">Calibrate WB</button>
-                            <button id="btnWbSetAutoRoi" class="btn btn-compact" title="Restrict AUTO assist mode to drawn belt region">Belt ROI</button>
-                            <button id="btnWbDriftToggle" class="btn btn-compact" title="Pin drawn tile for periodic drift warnings (warn-only in LOCKED mode)">Drift: OFF</button>
+                            <button id="btnWbCalibrate" class="btn btn-compact" data-protected="true" title="Sample 15 raw frames on drawn patch & lock calibrated WB">Calibrate WB</button>
+                            <button id="btnWbSetAutoRoi" class="btn btn-compact" data-protected="true" title="Restrict AUTO assist mode to drawn belt region">Belt ROI</button>
+                            <button id="btnWbDriftToggle" class="btn btn-compact" data-protected="true" title="Pin drawn tile for periodic drift warnings (warn-only in LOCKED mode)">Drift: OFF</button>
                         </div>
 
                         <div id="wbCalibResult" class="wb-calib-result font-mono hidden"></div>
@@ -311,7 +314,7 @@
                                 <a href="/api/shift/export.pdf" class="btn btn-export-pdf" id="btnExportActivePdfLink">Current Shift PDF</a>
                                 <a href="/api/shift/export.csv" class="btn btn-export-csv" id="btnExportActiveShiftLink">Current Shift CSV</a>
                                 <a href="/api/shift/export.csv?scope=all" class="btn btn-secondary">All Shifts CSV</a>
-                                <button id="btnResetAllOptions" class="btn btn-danger" title="Clear All Counters and Shift History to Start Fresh">Reset All Data</button>
+                                <button id="btnResetAllOptions" class="btn btn-danger" data-protected="true" title="Clear All Counters and Shift History to Start Fresh">Reset All Data</button>
                             </div>
                         </div>
 
@@ -381,7 +384,42 @@
         </footer>
     </div>
 
+    <!-- Supervisor PIN Unlock Modal -->
+    <div id="pinModal" class="hmi-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle">
+        <div class="hmi-modal-panel">
+            <div class="hmi-modal-header">
+                <h3 id="pinModalTitle" class="font-mono">SUPERVISOR ACCESS</h3>
+                <button id="btnPinModalClose" class="btn btn-compact" type="button">Close</button>
+            </div>
+            <p id="pinModalSubtitle" class="hmi-modal-desc">Enter the 4–8 digit supervisor PIN to unlock controls for 15 minutes.</p>
+            <div id="pinModalFormWrap">
+                <input id="pinModalInput" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" class="hmi-modal-input font-mono" placeholder="Enter PIN">
+                <div class="hmi-modal-actions">
+                    <button id="btnPinCancel" class="btn" type="button">Cancel</button>
+                    <button id="btnPinSubmit" class="btn" type="button">Unlock</button>
+                </div>
+            </div>
+            <div id="pinModalMessage" class="hmi-modal-msg font-mono hidden"></div>
+        </div>
+    </div>
+
+    <!-- Typed RESET Confirmation Modal (for Reset All Data) -->
+    <div id="resetConfirmModal" class="hmi-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="resetModalTitle">
+        <div class="hmi-modal-panel">
+            <div class="hmi-modal-header">
+                <h3 id="resetModalTitle" class="font-mono">CONFIRM RESET ALL DATA</h3>
+                <button id="btnResetModalClose" class="btn btn-compact" type="button">Close</button>
+            </div>
+            <p class="hmi-modal-desc">This permanently clears all shift logs, crate audits, and live counters. Saved white balance profiles are preserved. Type <strong>RESET</strong> below to continue.</p>
+            <input id="resetConfirmInput" type="text" autocomplete="off" spellcheck="false" class="hmi-modal-input font-mono" placeholder="Type RESET to confirm">
+            <div class="hmi-modal-actions">
+                <button id="btnCancelResetAll" class="btn" type="button">Cancel</button>
+                <button id="btnConfirmResetAll" class="btn" type="button" disabled>Confirm Reset</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=2.6"></script>
+    <script src="/static/js/dashboard.js?v=2.7"></script>
 </body>
 </html>

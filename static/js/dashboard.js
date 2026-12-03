@@ -187,8 +187,289 @@ document.addEventListener('DOMContentLoaded', () => {
     const shiftLowConfCrates = document.getElementById('shiftLowConfCrates');
     const shiftHistoryBody = document.getElementById('shiftHistoryBody');
 
+    // Supervisor Auth & Modal Elements
+    const btnAuthToggle = document.getElementById('btnAuthToggle');
+    const pinModal = document.getElementById('pinModal');
+    const pinModalSubtitle = document.getElementById('pinModalSubtitle');
+    const pinModalFormWrap = document.getElementById('pinModalFormWrap');
+    const pinModalInput = document.getElementById('pinModalInput');
+    const pinModalMessage = document.getElementById('pinModalMessage');
+    const btnPinModalClose = document.getElementById('btnPinModalClose');
+    const btnPinCancel = document.getElementById('btnPinCancel');
+    const btnPinSubmit = document.getElementById('btnPinSubmit');
+
+    const resetConfirmModal = document.getElementById('resetConfirmModal');
+    const resetConfirmInput = document.getElementById('resetConfirmInput');
+    const btnResetModalClose = document.getElementById('btnResetModalClose');
+    const btnCancelResetAll = document.getElementById('btnCancelResetAll');
+    const btnConfirmResetAll = document.getElementById('btnConfirmResetAll');
+
     let isInteracting = false;
     let autoWbState = true;
+    let authState = {
+        pin_configured: true,
+        unlocked: false,
+        expires_in_s: 0,
+        locked_out: false,
+        lockout_remaining_s: 0,
+        message: ''
+    };
+
+    const PROTECTED_SELECTOR = '[data-protected="true"]';
+
+    function setPinModalMsg(msg, isError = false) {
+        if (!pinModalMessage) return;
+        if (!msg) {
+            pinModalMessage.textContent = '';
+            pinModalMessage.classList.add('hidden');
+            pinModalMessage.classList.remove('is-error');
+            return;
+        }
+        pinModalMessage.textContent = msg;
+        pinModalMessage.classList.remove('hidden');
+        pinModalMessage.classList.toggle('is-error', isError);
+    }
+
+    function openPinModal(customMsg = '') {
+        if (!pinModal) return;
+        const configured = authState.pin_configured !== false;
+        if (pinModalFormWrap) pinModalFormWrap.classList.toggle('hidden', !configured);
+        if (pinModalSubtitle) {
+            pinModalSubtitle.textContent = configured
+                ? 'Enter the 4–8 digit supervisor PIN to unlock controls for 15 minutes.'
+                : 'State-changing controls are disabled until a supervisor PIN is configured on the device.';
+        }
+        if (!configured) {
+            setPinModalMsg(
+                customMsg || authState.message || 'Supervisor PIN not configured — run python app.py --set-pin',
+                false
+            );
+        } else if (customMsg) {
+            setPinModalMsg(customMsg, true);
+        } else if (authState.locked_out && authState.lockout_remaining_s > 0) {
+            setPinModalMsg(`Too many failed attempts. Try again in ${authState.lockout_remaining_s}s.`, true);
+        } else {
+            setPinModalMsg('', false);
+        }
+        pinModal.classList.remove('hidden');
+        if (configured && pinModalInput) {
+            pinModalInput.value = '';
+            setTimeout(() => pinModalInput.focus(), 30);
+        }
+    }
+
+    function closePinModal() {
+        if (pinModal) pinModal.classList.add('hidden');
+        if (pinModalInput) pinModalInput.value = '';
+        setPinModalMsg('', false);
+    }
+
+    function syncAuthUI(nextAuth) {
+        if (nextAuth && typeof nextAuth === 'object') {
+            authState = { ...authState, ...nextAuth };
+        }
+        const configured = authState.pin_configured !== false;
+        const unlocked = Boolean(configured && authState.unlocked);
+
+        if (btnAuthToggle) {
+            btnAuthToggle.classList.toggle('auth-unlocked', unlocked);
+            btnAuthToggle.classList.toggle('auth-unconfigured', !configured);
+            if (!configured) {
+                btnAuthToggle.textContent = 'No PIN';
+                btnAuthToggle.title = authState.message || 'Supervisor PIN not configured — run python app.py --set-pin';
+            } else if (unlocked) {
+                const mins = Math.max(1, Math.ceil((authState.expires_in_s || 0) / 60));
+                btnAuthToggle.textContent = 'Unlocked';
+                btnAuthToggle.title = `Supervisor unlocked (~${mins}m left) — click to lock`;
+            } else {
+                btnAuthToggle.textContent = 'Locked';
+                btnAuthToggle.title = 'Controls locked — click to enter supervisor PIN';
+            }
+        }
+
+        document.querySelectorAll(PROTECTED_SELECTOR).forEach((el) => {
+            el.classList.toggle('auth-locked-control', !unlocked);
+            el.setAttribute('aria-disabled', unlocked ? 'false' : 'true');
+        });
+    }
+
+    async function protectedFetch(url, options = {}) {
+        const headers = Object.assign(
+            { 'X-Requested-With': 'VisionHMI' },
+            options.headers || {}
+        );
+        const res = await fetch(url, { ...options, headers });
+        if (res.status === 401 || res.status === 403) {
+            try {
+                const payload = await res.clone().json();
+                if (payload && payload.code === 'PIN_NOT_CONFIGURED') {
+                    syncAuthUI({ pin_configured: false, unlocked: false, message: payload.error });
+                    openPinModal(payload.error);
+                } else if (payload && payload.code === 'LOCKED') {
+                    syncAuthUI({ unlocked: false, expires_in_s: 0 });
+                    openPinModal('Session locked. Enter supervisor PIN to continue.');
+                }
+            } catch (_) {
+                syncAuthUI({ unlocked: false });
+                openPinModal('Supervisor unlock required.');
+            }
+        }
+        return res;
+    }
+
+    // Intercept taps/drags/changes on visually locked controls -> prompt PIN instead of firing 401s
+    ['pointerdown', 'mousedown', 'click', 'change', 'input'].forEach((evtName) => {
+        document.addEventListener(evtName, (e) => {
+            const target = e.target && e.target.closest ? e.target.closest(PROTECTED_SELECTOR) : null;
+            if (!target || !target.classList.contains('auth-locked-control')) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (evtName === 'click' || evtName === 'pointerdown') {
+                openPinModal();
+            }
+        }, true);
+    });
+
+    async function submitSupervisorPin() {
+        if (!pinModalInput) return;
+        const pin = pinModalInput.value.trim();
+        if (!/^\d{4,8}$/.test(pin)) {
+            setPinModalMsg('PIN must be 4 to 8 numeric digits.', true);
+            return;
+        }
+        if (btnPinSubmit) btnPinSubmit.disabled = true;
+        try {
+            const res = await fetch('/api/auth/unlock', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'VisionHMI'
+                },
+                body: JSON.stringify({ pin })
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok && d.ok) {
+                if (d.auth) syncAuthUI(d.auth);
+                closePinModal();
+                fetchStatus();
+            } else {
+                if (d.code === 'PIN_NOT_CONFIGURED') {
+                    syncAuthUI({ pin_configured: false, unlocked: false, message: d.error });
+                    openPinModal(d.error);
+                } else {
+                    setPinModalMsg(d.error || 'Incorrect supervisor PIN.', true);
+                    if (pinModalInput) {
+                        pinModalInput.value = '';
+                        pinModalInput.focus();
+                    }
+                }
+            }
+        } catch (err) {
+            setPinModalMsg(`Unlock request failed: ${err.message}`, true);
+        } finally {
+            if (btnPinSubmit) btnPinSubmit.disabled = false;
+        }
+    }
+
+    async function lockSupervisorSession() {
+        try {
+            const res = await fetch('/api/auth/lock', {
+                method: 'POST',
+                headers: { 'X-Requested-With': 'VisionHMI' }
+            });
+            const d = await res.json().catch(() => ({}));
+            if (d.auth) syncAuthUI(d.auth);
+            else syncAuthUI({ unlocked: false, expires_in_s: 0 });
+        } catch (err) {
+            console.error('Error locking supervisor session:', err);
+        }
+    }
+
+    if (btnAuthToggle) {
+        btnAuthToggle.addEventListener('click', () => {
+            if (authState.pin_configured && authState.unlocked) {
+                lockSupervisorSession();
+            } else {
+                openPinModal();
+            }
+        });
+    }
+    if (btnPinSubmit) btnPinSubmit.addEventListener('click', submitSupervisorPin);
+    if (btnPinCancel) btnPinCancel.addEventListener('click', closePinModal);
+    if (btnPinModalClose) btnPinModalClose.addEventListener('click', closePinModal);
+    if (pinModal) {
+        pinModal.addEventListener('click', (e) => {
+            if (e.target === pinModal) closePinModal();
+        });
+    }
+    if (pinModalInput) {
+        pinModalInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                submitSupervisorPin();
+            } else if (e.key === 'Escape') {
+                closePinModal();
+            }
+        });
+    }
+
+    // Typed RESET confirmation modal
+    function openResetConfirmModal() {
+        if (!resetConfirmModal) return;
+        if (!authState.pin_configured || !authState.unlocked) {
+            openPinModal();
+            return;
+        }
+        if (resetConfirmInput) resetConfirmInput.value = '';
+        if (btnConfirmResetAll) btnConfirmResetAll.disabled = true;
+        resetConfirmModal.classList.remove('hidden');
+        if (resetConfirmInput) setTimeout(() => resetConfirmInput.focus(), 30);
+    }
+
+    function closeResetConfirmModal() {
+        if (resetConfirmModal) resetConfirmModal.classList.add('hidden');
+        if (resetConfirmInput) resetConfirmInput.value = '';
+        if (btnConfirmResetAll) btnConfirmResetAll.disabled = true;
+    }
+
+    if (resetConfirmInput && btnConfirmResetAll) {
+        resetConfirmInput.addEventListener('input', () => {
+            btnConfirmResetAll.disabled = resetConfirmInput.value.trim() !== 'RESET';
+        });
+        resetConfirmInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !btnConfirmResetAll.disabled) {
+                e.preventDefault();
+                btnConfirmResetAll.click();
+            } else if (e.key === 'Escape') {
+                closeResetConfirmModal();
+            }
+        });
+    }
+    if (btnCancelResetAll) btnCancelResetAll.addEventListener('click', closeResetConfirmModal);
+    if (btnResetModalClose) btnResetModalClose.addEventListener('click', closeResetConfirmModal);
+    if (resetConfirmModal) {
+        resetConfirmModal.addEventListener('click', (e) => {
+            if (e.target === resetConfirmModal) closeResetConfirmModal();
+        });
+    }
+    if (btnConfirmResetAll) {
+        btnConfirmResetAll.addEventListener('click', async () => {
+            if (!resetConfirmInput || resetConfirmInput.value.trim() !== 'RESET') return;
+            closeResetConfirmModal();
+            const res = await protectedFetch('/api/shift/reset_all', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            if (res.ok) {
+                fetchStatus();
+                fetchShiftHistory();
+            }
+        });
+    }
+
+    // Apply initial locked state before first status arrives
+    syncAuthUI(authState);
 
     // Industrial Clock
     function updateClock() {
@@ -227,6 +508,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updateUI(data) {
         dismissBootSplash();
+
+        if (data.auth) {
+            syncAuthUI(data.auth);
+        }
 
         // 1. Options Tab Diagnostics (FPS & Exposure)
         if (telemetryFps) telemetryFps.textContent = `${(data.fps || 0.0).toFixed(1)} FPS`;
@@ -456,7 +741,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function updateLensSettings(patch) {
         try {
-            await fetch('/api/set_lens', {
+            await protectedFetch('/api/set_lens', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(patch)
@@ -505,7 +790,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         exposureRange.addEventListener('change', async (e) => {
             isInteracting = false;
-            await fetch('/api/set_exposure', {
+            await protectedFetch('/api/set_exposure', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ exposure_ms: parseFloat(e.target.value) })
@@ -530,7 +815,7 @@ document.addEventListener('DOMContentLoaded', () => {
             confVal.textContent = e.target.value;
         });
         confRange.addEventListener('change', async (e) => {
-            await fetch('/api/set_confidence', {
+            await protectedFetch('/api/set_confidence', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ confidence: parseFloat(e.target.value) / 100.0 })
@@ -727,11 +1012,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function setWbMode(mode) {
         try {
-            const res = await fetch('/api/wb/mode', {
+            const res = await protectedFetch('/api/wb/mode', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ mode })
             });
+            if (!res.ok) return;
             const d = await res.json();
             if (d.wb) syncWbUI(d.wb);
             fetchStatus();
@@ -747,11 +1033,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (wbProfileSelect) {
         wbProfileSelect.addEventListener('change', async (e) => {
             const val = e.target.value;
-            const res = await fetch('/api/wb/select_profile', {
+            const res = await protectedFetch('/api/wb/select_profile', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ profile_id: val ? parseInt(val, 10) : null })
             });
+            if (!res.ok) return;
             const d = await res.json();
             if (d.wb) syncWbUI(d.wb);
             fetchStatus();
@@ -769,7 +1056,7 @@ document.addEventListener('DOMContentLoaded', () => {
             btnWbCalibrate.textContent = 'Calibrating...';
             showWbResult('Sampling 15 raw frames in linear RGB...', false);
             try {
-                const res = await fetch('/api/wb/calibrate', {
+                const res = await protectedFetch('/api/wb/calibrate', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ roi: selectedCalibRoi, frames: 15, name, save: true, lock: true })
@@ -809,7 +1096,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     // One-push Auto Assist -> settle 15 frames -> lock automatically into SQLite
                     btnWbLockCurrent.textContent = 'Auto Locking...';
                     showWbResult('Running Auto WB Assist (15 frames) and locking...', false);
-                    const res = await fetch('/api/wb/auto_lock', {
+                    const res = await protectedFetch('/api/wb/auto_lock', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ name, frames: 15 })
@@ -830,13 +1117,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else {
                     // Freeze live AUTO (or MANUAL) gains immediately into a LOCKED SQLite profile
                     btnWbLockCurrent.textContent = 'Locking...';
-                    const res = await fetch('/api/wb/lock_current', {
+                    const res = await protectedFetch('/api/wb/lock_current', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ name })
                     });
                     const d = await res.json();
-                    if (d.ok && d.profile) {
+                    if (res.ok && d.ok && d.profile) {
                         showWbResult(
                             `LOCKED "${d.profile.name}" | ` +
                             `Gains R:${Number(d.profile.r_gain).toFixed(2)} G:1.00 B:${Number(d.profile.b_gain).toFixed(2)}`,
@@ -845,6 +1132,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (d.profiles) populateWbProfiles(d.profiles, d.wb);
                         if (d.wb) syncWbUI(d.wb);
                         fetchStatus();
+                    } else if (!res.ok) {
+                        showWbResult(d.error || 'Lock WB failed.', true);
                     }
                 }
             } catch (e) {
@@ -861,7 +1150,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!wbProfileSelect || !wbProfileSelect.value) return;
             const pid = parseInt(wbProfileSelect.value, 10);
             if (!confirm('Delete the selected saved WB calibration profile?')) return;
-            const res = await fetch(`/api/wb/profiles/${pid}`, { method: 'DELETE' });
+            const res = await protectedFetch(`/api/wb/profiles/${pid}`, { method: 'DELETE' });
+            if (!res.ok) return;
             const d = await res.json();
             if (d.profiles) populateWbProfiles(d.profiles, d.wb);
             if (d.wb) syncWbUI(d.wb);
@@ -872,11 +1162,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnWbLegacyToggle) {
         btnWbLegacyToggle.addEventListener('click', async () => {
             const nextLegacy = !(currentWbState && currentWbState.legacy_pipeline);
-            const res = await fetch('/api/wb/config', {
+            const res = await protectedFetch('/api/wb/config', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ legacy_pipeline: nextLegacy })
             });
+            if (!res.ok) return;
             const d = await res.json();
             if (d.wb) syncWbUI(d.wb);
             fetchStatus();
@@ -886,11 +1177,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnWbSetAutoRoi) {
         btnWbSetAutoRoi.addEventListener('click', async () => {
             const roiToSet = selectedCalibRoi || null;
-            const res = await fetch('/api/wb/config', {
+            const res = await protectedFetch('/api/wb/config', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ auto_roi: roiToSet })
             });
+            if (!res.ok) return;
             const d = await res.json();
             if (d.wb) syncWbUI(d.wb);
             showWbResult(
@@ -909,20 +1201,22 @@ document.addEventListener('DOMContentLoaded', () => {
                     showWbResult('Draw a rectangle over a fixed reference grey tile first to enable Drift Monitor.', true);
                     return;
                 }
-                const res = await fetch('/api/wb/config', {
+                const res = await protectedFetch('/api/wb/config', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ drift_enabled: true, drift_roi: roi })
                 });
+                if (!res.ok) return;
                 const d = await res.json();
                 if (d.wb) syncWbUI(d.wb);
                 showWbResult('Reference-tile Drift Monitor enabled (warn-only in LOCKED mode; never auto-adjusts).', false);
             } else {
-                const res = await fetch('/api/wb/config', {
+                const res = await protectedFetch('/api/wb/config', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ drift_enabled: false })
                 });
+                if (!res.ok) return;
                 const d = await res.json();
                 if (d.wb) syncWbUI(d.wb);
                 showWbResult('Reference-tile Drift Monitor disabled.', false);
@@ -931,11 +1225,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function applyColorPreset(presetKey) {
-        const res = await fetch('/api/wb/preset', {
+        const res = await protectedFetch('/api/wb/preset', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ preset: presetKey })
         });
+        if (!res.ok) return;
         const d = await res.json();
         if (d.wb) syncWbUI(d.wb);
         fetchStatus();
@@ -952,11 +1247,12 @@ document.addEventListener('DOMContentLoaded', () => {
             if (exposureRange && exposureVal) { exposureRange.value = 30; exposureVal.textContent = '30'; }
             if (confRange && confVal) { confRange.value = 38; confVal.textContent = '38'; }
 
-            await fetch('/api/set_exposure', {
+            const r1 = await protectedFetch('/api/set_exposure', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ exposure_ms: 30.0 })
             });
+            if (!r1.ok) return;
             await updateLensSettings({
                 brightness: 5,
                 contrast: 1.18,
@@ -969,7 +1265,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 green_gain: 1.0,
                 blue_gain: 1.0
             });
-            await fetch('/api/set_confidence', {
+            await protectedFetch('/api/set_confidence', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ confidence: 0.38 })
@@ -983,7 +1279,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Detection Toggles
     async function toggleDetection(target) {
         try {
-            await fetch('/api/toggle_detection', {
+            await protectedFetch('/api/toggle_detection', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ target })
@@ -1001,7 +1297,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnToggleRoi) {
         btnToggleRoi.addEventListener('click', async () => {
-            await fetch('/api/toggle_roi', {
+            await protectedFetch('/api/toggle_roi', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({})
@@ -1012,7 +1308,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function cycleCameraOrientation() {
         try {
-            await fetch('/api/set_rotation', {
+            await protectedFetch('/api/set_rotation', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ step: 90 })
@@ -1032,27 +1328,20 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!confirm('Archive current shift into SQLite history and start a new shift?')) {
                 return;
             }
-            await fetch('/api/shift/new', {
+            const res = await protectedFetch('/api/shift/new', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({})
             });
-            fetchStatus();
-            fetchShiftHistory();
+            if (res.ok) {
+                fetchStatus();
+                fetchShiftHistory();
+            }
         });
     }
 
-    async function handleResetAll() {
-        if (!confirm('Reset all counters and clear all shift & crate history to start over from zero?')) {
-            return;
-        }
-        await fetch('/api/shift/reset_all', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({})
-        });
-        fetchStatus();
-        fetchShiftHistory();
+    function handleResetAll() {
+        openResetConfirmModal();
     }
 
     if (btnResetAll) btnResetAll.addEventListener('click', handleResetAll);
