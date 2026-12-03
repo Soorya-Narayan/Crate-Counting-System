@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""
+Pure Per-Crate Pouch Counting, Assignment, Mode Voting & Tripwire Crossing Engine
+=================================================================================
+Developed by: Goose Industrial Solutions Pvt Ltd | Powered by MEXai
+Client: Milma Kottayam Dairy
+
+Zero Flask, OpenCV drawing, or module-global state — 100% deterministic & unit-testable.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter, deque
+from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
+
+DEFAULT_EXPECTED_POUCHES = 20
+DEFAULT_MARGIN_RATIO = 0.02
+DEFAULT_HISTORY_MAXLEN = 15
+DEFAULT_MIN_CONFIDENT_FRAMES = 3
+DEFAULT_PRUNE_AFTER_S = 60.0
+
+
+def classify_crate_fill(pouch_count: int, expected: int = DEFAULT_EXPECTED_POUCHES) -> str:
+    """
+    Canonical crate fill classification shared by live verdicts and SQLite audits.
+    Every count >= 0 maps deterministically:
+      0           -> EMPTY
+      1..expected-1 -> UNDERFILLED
+      expected    -> FILLED
+      > expected  -> OVERFILLED
+    """
+    count = int(pouch_count)
+    exp = max(1, int(expected))
+    if count <= 0:
+        return "EMPTY"
+    if count < exp:
+        return "UNDERFILLED"
+    if count == exp:
+        return "FILLED"
+    return "OVERFILLED"
+
+
+def format_crate_verdict(
+    pouch_count: int,
+    expected: int = DEFAULT_EXPECTED_POUCHES,
+    crate_code: Optional[str] = None,
+    low_confidence: bool = False,
+) -> Tuple[str, str]:
+    """
+    Format a consistent industrial audit badge label and CSS class for any pouch count.
+    Returns: (status_text, css_class)
+    """
+    fill_status = classify_crate_fill(pouch_count, expected)
+    prefix = f"{crate_code} · " if crate_code else ""
+    suffix = " [LOW CONF]" if low_confidence else ""
+
+    if fill_status == "FILLED":
+        return f"{prefix}PASSED {pouch_count}/{expected}{suffix}", "badge-pass"
+    if fill_status == "UNDERFILLED":
+        return f"{prefix}UNDERFILLED {pouch_count}/{expected}{suffix}", "badge-fail"
+    if fill_status == "OVERFILLED":
+        return f"{prefix}OVERFILLED {pouch_count}/{expected}{suffix}", "badge-fail"
+    return f"{prefix}EMPTY {pouch_count}/{expected}{suffix}", "badge-warn"
+
+
+def _bbox_intersection_area(a: Sequence[float], b: Sequence[float]) -> float:
+    ix1 = max(float(a[0]), float(b[0]))
+    iy1 = max(float(a[1]), float(b[1]))
+    ix2 = min(float(a[2]), float(b[2]))
+    iy2 = min(float(a[3]), float(b[3]))
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    return (ix2 - ix1) * (iy2 - iy1)
+
+
+def assign_pouches_to_crates(
+    pouch_items: Sequence[Dict[str, Any]],
+    crate_items: Sequence[Dict[str, Any]],
+    margin_ratio: float = DEFAULT_MARGIN_RATIO,
+) -> Tuple[Dict[int, List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """
+    Assign each detected pouch to AT MOST ONE crate.
+
+    A crate is a candidate if the pouch centre lies inside the crate bounding box
+    expanded by `margin_ratio` (default 2%). When multiple crates contain the pouch
+    centre (e.g. touching crates), the pouch is assigned strictly to the single crate
+    with the largest bounding-box intersection area with the pouch box (tie-breaker:
+    nearest crate centre). Unassigned pouches are returned as `loose_pouches`.
+
+    Returns:
+      - crate_assignments: mapping crate index (0..len(crate_items)-1) -> list of assigned pouches
+      - loose_pouches: list of pouches not inside any crate
+    """
+    assignments: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(len(crate_items))}
+    loose: List[Dict[str, Any]] = []
+
+    if not pouch_items:
+        return assignments, loose
+    if not crate_items:
+        return assignments, list(pouch_items)
+
+    # Precompute expanded crate boxes and centres
+    expanded_crates: List[Tuple[int, Sequence[float], Tuple[float, float], Tuple[float, float, float, float]]] = []
+    for idx, crate in enumerate(crate_items):
+        bx1, by1, bx2, by2 = [float(v) for v in crate["bbox"]]
+        mx = (bx2 - bx1) * float(margin_ratio)
+        my = (by2 - by1) * float(margin_ratio)
+        ccx, ccy = crate.get("center", ((bx1 + bx2) * 0.5, (by1 + by2) * 0.5))
+        expanded_crates.append((idx, (bx1, by1, bx2, by2), (float(ccx), float(ccy)), (bx1 - mx, by1 - my, bx2 + mx, by2 + my)))
+
+    for pouch in pouch_items:
+        pbbox = pouch["bbox"]
+        px, py = pouch.get("center", ((pbbox[0] + pbbox[2]) * 0.5, (pbbox[1] + pbbox[3]) * 0.5))
+        px, py = float(px), float(py)
+
+        best_idx: Optional[int] = None
+        best_key: Optional[Tuple[float, float, int]] = None
+
+        for idx, cbbox, (ccx, ccy), (ex1, ey1, ex2, ey2) in expanded_crates:
+            if ex1 <= px <= ex2 and ey1 <= py <= ey2:
+                overlap = _bbox_intersection_area(pbbox, cbbox)
+                dist = math.hypot(px - ccx, py - ccy)
+                # Higher overlap wins; tie-breaker: smaller centre distance, then lower index
+                key = (overlap, -dist, -idx)
+                if best_key is None or key > best_key:
+                    best_key = key
+                    best_idx = idx
+
+        if best_idx is not None:
+            assignments[best_idx].append(pouch)
+        else:
+            loose.append(pouch)
+
+    return assignments, loose
+
+
+def _mode_recent_tiebreak(values: Sequence[int]) -> int:
+    """Return statistical mode of `values`, breaking ties in favour of the most recent value."""
+    if not values:
+        return 0
+    counts = Counter(values)
+    max_freq = max(counts.values())
+    # Iterate from most recent to oldest so the first value hitting max_freq wins ties
+    for v in reversed(values):
+        if counts[v] == max_freq:
+            return int(v)
+    return int(values[-1])
+
+
+def compute_mode_counts(
+    history: Sequence[Tuple[int, int, int, int]],
+) -> Tuple[int, int, int, int]:
+    """
+    Compute robust (total, green, orange, purple) from per-frame observation history:
+      - `total` is the mode across all observed frames (ties -> most recent).
+      - Per-colour counts are taken as the mode over frames where total == mode_total
+        (ties -> most recent).
+    """
+    if not history:
+        return (0, 0, 0, 0)
+
+    mode_total = _mode_recent_tiebreak([h[0] for h in history])
+    matching = [h for h in history if h[0] == mode_total]
+    mode_green = _mode_recent_tiebreak([h[1] for h in matching])
+    mode_orange = _mode_recent_tiebreak([h[2] for h in matching])
+    mode_purple = _mode_recent_tiebreak([h[3] for h in matching])
+    return (mode_total, mode_green, mode_orange, mode_purple)
+
+
+class CrateCountingEngine:
+    """
+    Stateful per-crate tripwire counting engine (no Flask/OpenCV/global state).
+
+    - Tracks per-crate bounded observation history (deque maxlen=15).
+    - Uses mode voting on tripwire crossing (ties -> most recent); flags low_confidence=1
+      when fewer than `min_confident_frames` (default 3) observations were seen (never drops).
+    - Prunes tracks strictly by LAST-SEEN time (> 60 s unseen), so a crate sitting stationary
+      on the tripwire during a conveyor stop is NEVER pruned or recounted.
+    - Reports approaching crate's pouch count (`None` when no approaching crate is in view),
+      loose pouches not inside any crate, and the final verdict of the last crossed crate.
+    """
+
+    def __init__(
+        self,
+        expected_pouches: int = DEFAULT_EXPECTED_POUCHES,
+        margin_ratio: float = DEFAULT_MARGIN_RATIO,
+        history_maxlen: int = DEFAULT_HISTORY_MAXLEN,
+        min_confident_frames: int = DEFAULT_MIN_CONFIDENT_FRAMES,
+        prune_after_s: float = DEFAULT_PRUNE_AFTER_S,
+        initial_total_crates: int = 0,
+        initial_total_pouches: int = 0,
+        initial_last_crate: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.expected_pouches = max(1, int(expected_pouches))
+        self.margin_ratio = float(margin_ratio)
+        self.history_maxlen = max(1, int(history_maxlen))
+        self.min_confident_frames = max(1, int(min_confident_frames))
+        self.prune_after_s = float(prune_after_s)
+
+        self.total_counted_crates: int = int(initial_total_crates)
+        self.total_counted_pouches: int = int(initial_total_pouches)
+
+        self.track_prev_positions: Dict[int, Tuple[float, float]] = {}
+        self.track_last_seen: Dict[int, float] = {}
+        self.track_histories: Dict[int, Deque[Tuple[int, int, int, int]]] = {}
+        self.counted_crate_track_ids: Set[int] = set()
+
+        self.last_audit_status: str = "AWAITING CRATE"
+        self.last_audit_class: str = "badge-warn"
+        self.last_crossed_crate: Optional[Dict[str, Any]] = None
+
+        if initial_last_crate:
+            self.set_last_crossed_crate(
+                crate_code=initial_last_crate.get("crate_code"),
+                pouch_count=int(initial_last_crate.get("pouch_count", 0)),
+                expected_pouches=int(initial_last_crate.get("expected_pouches", self.expected_pouches)),
+                low_confidence=bool(initial_last_crate.get("low_confidence", 0)),
+            )
+
+    def set_last_crossed_crate(
+        self,
+        crate_code: Optional[str],
+        pouch_count: int,
+        expected_pouches: Optional[int] = None,
+        low_confidence: bool = False,
+    ) -> None:
+        """Update the audit badge from the final logged crate crossing."""
+        exp = int(expected_pouches) if expected_pouches is not None else self.expected_pouches
+        verdict_txt, verdict_cls = format_crate_verdict(
+            pouch_count=pouch_count,
+            expected=exp,
+            crate_code=crate_code,
+            low_confidence=low_confidence,
+        )
+        self.last_audit_status = verdict_txt
+        self.last_audit_class = verdict_cls
+        self.last_crossed_crate = {
+            "crate_code": crate_code,
+            "pouch_count": int(pouch_count),
+            "expected_pouches": exp,
+            "fill_status": classify_crate_fill(pouch_count, exp),
+            "low_confidence": bool(low_confidence),
+            "verdict_text": verdict_txt,
+            "verdict_class": verdict_cls,
+        }
+
+    def clear_transient_positions(self) -> None:
+        """Clear previous-frame positions (e.g. after live camera rotation) without losing counted IDs."""
+        self.track_prev_positions.clear()
+
+    def reset_shift(
+        self,
+        total_crates: int = 0,
+        total_pouches: int = 0,
+        last_crate: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Reset shift counters and all transient track state."""
+        self.total_counted_crates = int(total_crates)
+        self.total_counted_pouches = int(total_pouches)
+        self.track_prev_positions.clear()
+        self.track_last_seen.clear()
+        self.track_histories.clear()
+        self.counted_crate_track_ids.clear()
+        self.last_crossed_crate = None
+        if last_crate:
+            self.set_last_crossed_crate(
+                crate_code=last_crate.get("crate_code"),
+                pouch_count=int(last_crate.get("pouch_count", 0)),
+                expected_pouches=int(last_crate.get("expected_pouches", self.expected_pouches)),
+                low_confidence=bool(last_crate.get("low_confidence", 0)),
+            )
+        else:
+            self.last_audit_status = "AWAITING CRATE"
+            self.last_audit_class = "badge-warn"
+
+    def prune_stale_tracks(self, now_time: float) -> List[int]:
+        """
+        Prune tracks whose LAST-SEEN timestamp is older than `prune_after_s` (default 60 s).
+        Tracks still visible on the conveyor/tripwire keep refreshing `track_last_seen`
+        and are never pruned while present.
+        """
+        stale = [
+            tid for tid, last_ts in self.track_last_seen.items()
+            if (now_time - last_ts) > self.prune_after_s
+        ]
+        for tid in stale:
+            self.track_last_seen.pop(tid, None)
+            self.track_prev_positions.pop(tid, None)
+            self.track_histories.pop(tid, None)
+            self.counted_crate_track_ids.discard(tid)
+        return stale
+
+    def process_frame(
+        self,
+        crate_items: Sequence[Dict[str, Any]],
+        pouch_items: Sequence[Dict[str, Any]],
+        line_y: float,
+        now_time: float,
+        detect_crates: bool = True,
+        detect_pouches: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Process one frame of tracked crates and detected pouches.
+
+        Returns a dict containing:
+          - crossed_events: list of crates that crossed `line_y` on this frame
+          - approaching_crate_pouches: int count for crate nearest (and not yet past) tripwire, or None
+          - loose_pouches_in_view: int count of pouches not inside any crate
+          - crates_in_view: int
+          - per_crate_counts: list of {track_id, total, green, orange, purple, crossed}
+          - last_audit_status, last_audit_class
+          - total_counted_crates, total_counted_pouches
+          - active_tracks_count
+        """
+        active_crates = list(crate_items) if detect_crates else []
+        active_pouches = list(pouch_items) if detect_pouches else []
+
+        assignments, loose_pouches = assign_pouches_to_crates(
+            active_pouches, active_crates, margin_ratio=self.margin_ratio
+        )
+
+        crossed_events: List[Dict[str, Any]] = []
+        per_crate_counts: List[Dict[str, Any]] = []
+        approaching_candidates: List[Tuple[float, int]] = []
+
+        for idx, item in enumerate(active_crates):
+            tid = item.get("track_id")
+            bbox = item["bbox"]
+            cx, cy = item.get("center", ((bbox[0] + bbox[2]) * 0.5, (bbox[1] + bbox[3]) * 0.5))
+            cx, cy = float(cx), float(cy)
+
+            in_crate = assignments.get(idx, []) if detect_pouches else []
+            cur_total = len(in_crate)
+            cur_green = sum(1 for p in in_crate if p.get("obj_name") == "pouch_green")
+            cur_orange = sum(1 for p in in_crate if p.get("obj_name") == "pouch_orange")
+            cur_purple = sum(1 for p in in_crate if p.get("obj_name") == "pouch_purple")
+
+            already_crossed = tid is not None and tid in self.counted_crate_track_ids
+
+            if tid is not None:
+                # Refresh LAST-SEEN time every frame this crate is present
+                self.track_last_seen[tid] = float(now_time)
+
+                hist = self.track_histories.get(tid)
+                if hist is None:
+                    hist = deque(maxlen=self.history_maxlen)
+                    self.track_histories[tid] = hist
+                hist.append((cur_total, cur_green, cur_orange, cur_purple))
+
+                prev_pos = self.track_prev_positions.get(tid)
+                if prev_pos is not None:
+                    _, prev_cy = prev_pos
+                    crossed_now = (prev_cy < line_y <= cy) or (prev_cy > line_y >= cy)
+                    if crossed_now and not already_crossed:
+                        self.counted_crate_track_ids.add(tid)
+                        already_crossed = True
+
+                        observed_frames = len(hist)
+                        mode_total, mode_g, mode_o, mode_p = compute_mode_counts(hist)
+                        low_conf = observed_frames < self.min_confident_frames
+
+                        self.total_counted_crates += 1
+                        if detect_pouches:
+                            self.total_counted_pouches += mode_total
+
+                        provisional_code = f"CRATE-{self.total_counted_crates:04d}"
+                        self.set_last_crossed_crate(
+                            crate_code=provisional_code,
+                            pouch_count=mode_total,
+                            expected_pouches=self.expected_pouches,
+                            low_confidence=low_conf,
+                        )
+
+                        crossed_events.append({
+                            "track_id": tid,
+                            "crate_type": item.get("obj_name", "crate"),
+                            "confidence": float(item.get("conf", 0.0)),
+                            "pouch_count": mode_total,
+                            "pouch_green": mode_g,
+                            "pouch_orange": mode_o,
+                            "pouch_purple": mode_p,
+                            "expected_pouches": self.expected_pouches,
+                            "fill_status": classify_crate_fill(mode_total, self.expected_pouches),
+                            "observed_frames": observed_frames,
+                            "low_confidence": low_conf,
+                        })
+
+                self.track_prev_positions[tid] = (cx, cy)
+
+            if not already_crossed:
+                approaching_candidates.append((abs(cy - line_y), cur_total))
+
+            per_crate_counts.append({
+                "track_id": tid,
+                "total": cur_total,
+                "green": cur_green,
+                "orange": cur_orange,
+                "purple": cur_purple,
+                "crossed": already_crossed,
+            })
+
+        # Select approaching crate nearest to (and not yet past) the tripwire
+        if not detect_pouches or not approaching_candidates:
+            approaching_crate_pouches: Optional[int] = None
+        else:
+            approaching_candidates.sort(key=lambda pair: pair[0])
+            approaching_crate_pouches = approaching_candidates[0][1]
+
+        # Prune stale tracks (> 60s since LAST-SEEN)
+        self.prune_stale_tracks(float(now_time))
+
+        if not detect_pouches:
+            audit_status = "POUCH DETECTION PAUSED"
+            audit_class = "badge-warn"
+        else:
+            audit_status = self.last_audit_status
+            audit_class = self.last_audit_class
+
+        return {
+            "crossed_events": crossed_events,
+            "approaching_crate_pouches": approaching_crate_pouches,
+            "loose_pouches_in_view": len(loose_pouches),
+            "crates_in_view": len(active_crates),
+            "per_crate_counts": per_crate_counts,
+            "last_audit_status": audit_status,
+            "last_audit_class": audit_class,
+            "total_counted_crates": self.total_counted_crates,
+            "total_counted_pouches": self.total_counted_pouches,
+            "active_tracks_count": len(self.track_last_seen),
+        }
