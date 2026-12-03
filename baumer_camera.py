@@ -42,9 +42,10 @@ for fmt in [PFNC_BAYER_RG8, PFNC_BAYER_GB8, PFNC_BAYER_GR8, PFNC_BAYER_BG8]:
     gvsp.PIXEL_BPP[fmt] = 1
     gvsp.PIXEL_DTYPE[fmt] = np.uint8
 
-# Standard GigE Vision bootstrap timestamp tick frequency registers (64-bit Hz)
-REG_GEV_TIMESTAMP_TICK_FREQ_HIGH = 0x0938
-REG_GEV_TIMESTAMP_TICK_FREQ_LOW = 0x093C
+# Standard GigE Vision 2.0 bootstrap timestamp tick frequency registers (64-bit Hz)
+# Note: 0x0938 is GevHeartbeatTimeout; 0x093C/0x0940 are GevTimestampTickFrequencyHigh/Low.
+REG_GEV_TIMESTAMP_TICK_FREQ_HIGH = 0x093C
+REG_GEV_TIMESTAMP_TICK_FREQ_LOW = 0x0940
 
 # Standard Baumer registers (verified from Baumer_VCXG-32C.xml)
 REG_ACQ_START_STOP = 0x82000004      # 0 = Start, 1 = Stop
@@ -119,6 +120,7 @@ class BaumerCamera:
         self.payload_bytes = 2048 * 1536
         self.current_exposure_us = 25000  # Default 25 ms
         self.tick_frequency_hz = 1_000_000_000
+        self.estimated_transfer_time_ms = 45.0
         self.frame_rate_enabled = False
         self.configured_fps: Optional[float] = None
         self.frame_rate_fallback_active = False
@@ -187,7 +189,7 @@ class BaumerCamera:
                 hi = self.client.read_reg(REG_GEV_TIMESTAMP_TICK_FREQ_HIGH) & 0xFFFFFFFF
                 lo = self.client.read_reg(REG_GEV_TIMESTAMP_TICK_FREQ_LOW) & 0xFFFFFFFF
                 freq = (hi << 32) | lo
-                if freq > 0:
+                if 1_000_000 <= freq <= 10_000_000_000:
                     self.tick_frequency_hz = int(freq)
             except Exception as e:
                 logger.debug(f"Could not read GevTimestampTickFrequency (using 1 GHz default): {e}")
@@ -236,6 +238,7 @@ class BaumerCamera:
 
             delay_total_ms = (packets_per_frame * self.packet_delay / float(self.tick_frequency_hz)) * 1000.0
             transfer_time_ms = wire_time_ms + delay_total_ms
+            self.estimated_transfer_time_ms = transfer_time_ms
             exp_cap_fps = (1_000_000.0 / self.current_exposure_us) if self.current_exposure_us > 0 else actual_fps
             effective_est_fps = min(actual_fps, exp_cap_fps)
 
@@ -345,13 +348,20 @@ class BaumerCamera:
                 return
 
             effective_host = self.get_effective_host_ip()
-            print(f"Configuring Stream Channel 0 -> Host IP {effective_host} (max_queue={self.max_queue})...")
+            # pyGigEVision's _FrameBuffer.missing_packets() treats any not-yet-arrived packet
+            # as missing once age > initial_packet_timeout. Keep timeout > full-frame transfer
+            # time so in-flight packets never trigger spurious PACKETRESEND storms.
+            resend_grace_s = max(0.065, round((self.estimated_transfer_time_ms * 1.45) / 1000.0, 3))
+            print(
+                f"Configuring Stream Channel 0 -> Host IP {effective_host} "
+                f"(max_queue={self.max_queue}, resend_grace={resend_grace_s*1000:.0f}ms)..."
+            )
             self.receiver = gv.GVSPReceiver(
                 local_ip="",
                 camera_ip=self.camera_ip,
                 max_queue=self.max_queue,
                 packet_size=self.packet_size,
-                initial_packet_timeout=0.015,
+                initial_packet_timeout=resend_grace_s,
                 frame_retention=0.4
             )
             self.receiver.start()
