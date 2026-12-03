@@ -41,9 +41,12 @@ dataset/
 annotated/
 master_yolo_dataset/
 
-# Runtime SQLite shift logs & camera config
+# Runtime SQLite shift logs, backups, camera config & supervisor auth secrets
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/backups/
 data/camera_config.json
+data/auth.json
+data/secret.key
 data/*.tmp

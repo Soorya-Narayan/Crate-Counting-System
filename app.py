@@ -150,13 +150,24 @@ def _read_camera_config() -> Dict[str, Any]:
 
 def _write_camera_config(patch: Dict[str, Any]) -> None:
     try:
-        os.makedirs(os.path.dirname(CAMERA_CONFIG_PATH) or ".", exist_ok=True)
+        cfg_dir = os.path.dirname(CAMERA_CONFIG_PATH) or "."
+        os.makedirs(cfg_dir, exist_ok=True)
         cfg = _read_camera_config()
         cfg.update(patch)
         tmp_path = f"{CAMERA_CONFIG_PATH}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp_path, CAMERA_CONFIG_PATH)
+        try:
+            dir_fd = os.open(cfg_dir, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     except Exception as e:
         logger.warning(f"Could not persist {CAMERA_CONFIG_PATH}: {e}")
 

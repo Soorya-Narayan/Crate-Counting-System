@@ -12,25 +12,18 @@ and generates branded CSV & PDF supervisor reports with Goose & MEXai logos.
 
 import csv
 import io
+import logging
 import os
 import sqlite3
 import threading
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from counting import classify_crate_fill
+
+logger = logging.getLogger("ShiftLogger")
 
 EXPECTED_POUCHES_DEFAULT = int(os.environ.get("EXPECTED_POUCHES_PER_CRATE", "20"))
-
-
-def classify_crate_fill(pouch_count: int, expected: int = EXPECTED_POUCHES_DEFAULT) -> str:
-    """Classify crate fill status: EMPTY, UNDERFILLED, FILLED, or OVERFILLED."""
-    if pouch_count <= 0:
-        return "EMPTY"
-    if pouch_count < expected:
-        return "UNDERFILLED"
-    if pouch_count == expected:
-        return "FILLED"
-    return "OVERFILLED"
 
 
 class ShiftLogger:
@@ -43,12 +36,34 @@ class ShiftLogger:
         self._init_db()
         self.active_shift_id = self._ensure_active_shift()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
+    def _connect(self, autocommit: bool = False) -> sqlite3.Connection:
+        kwargs: Dict[str, Any] = {"timeout": 10.0}
+        if autocommit:
+            kwargs["isolation_level"] = None
+        conn = sqlite3.connect(self.db_path, **kwargs)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA synchronous=FULL;")
         return conn
+
+    def _backup_before_migration(self, src_conn: sqlite3.Connection) -> Optional[str]:
+        """Create a consistent SQLite online backup in <db_dir>/backups/ prior to schema migration."""
+        if not self.db_path or self.db_path == ":memory:" or not os.path.exists(self.db_path):
+            return None
+        db_dir = os.path.dirname(self.db_path) or "."
+        backup_dir = os.path.join(db_dir, "backups")
+        os.makedirs(backup_dir, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        base = os.path.splitext(os.path.basename(self.db_path))[0]
+        backup_path = os.path.join(backup_dir, f"{base}_pre_migration_{ts}.db")
+        dst_conn = sqlite3.connect(backup_path)
+        try:
+            src_conn.backup(dst_conn)
+            dst_conn.commit()
+        finally:
+            dst_conn.close()
+        logger.info(f"Pre-migration DB backup written to {backup_path}")
+        return backup_path
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
@@ -97,6 +112,7 @@ class ShiftLogger:
                     pouch_purple INTEGER NOT NULL DEFAULT 0,
                     track_id INTEGER,
                     confidence REAL,
+                    low_confidence INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY (shift_id) REFERENCES shifts(id)
                 );
 
@@ -106,6 +122,13 @@ class ShiftLogger:
                     ON crate_audits(shift_id);
                 """
             )
+            # Auto-migrate existing DBs without losing shift data (back up first!)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(crate_audits)").fetchall()}
+            if "low_confidence" not in cols:
+                self._backup_before_migration(conn)
+                conn.execute("ALTER TABLE crate_audits ADD COLUMN low_confidence INTEGER NOT NULL DEFAULT 0;")
+                conn.commit()
+                logger.info("Migrated crate_audits table: added low_confidence column.")
 
     @staticmethod
     def _generate_shift_code() -> str:
@@ -138,7 +161,24 @@ class ShiftLogger:
             row = conn.execute(
                 "SELECT * FROM shifts WHERE id = ?", (self.active_shift_id,)
             ).fetchone()
-            return dict(row) if row else {}
+            if not row:
+                return {}
+            d = dict(row)
+            lc_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM crate_audits WHERE shift_id = ? AND low_confidence = 1",
+                (self.active_shift_id,),
+            ).fetchone()
+            d["low_confidence_crates"] = int(lc_row["cnt"]) if lc_row else 0
+            return d
+
+    def get_last_crate_audit(self, shift_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        target_id = shift_id if shift_id is not None else self.active_shift_id
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq DESC LIMIT 1",
+                (target_id,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def record_crossing(
         self,
@@ -194,15 +234,17 @@ class ShiftLogger:
         track_id: Optional[int] = None,
         confidence: float = 0.0,
         expected_pouches: int = EXPECTED_POUCHES_DEFAULT,
+        low_confidence: bool = False,
     ) -> Dict[str, Any]:
         """
         Atomically record a crate crossing with its sequential Crate ID (CRATE-0001, ...),
-        contained pouch count, per-color breakdown, and fill classification
-        (FILLED / UNDERFILLED / OVERFILLED / EMPTY).
+        contained pouch count, per-color breakdown, fill classification, and low_confidence flag
+        inside a single explicit BEGIN IMMEDIATE / COMMIT / ROLLBACK transaction.
         """
         now_iso = datetime.now().isoformat(timespec="seconds")
         fill_status = classify_crate_fill(pouch_count, expected_pouches)
         conf_pct = round(float(confidence) * 100.0, 1) if confidence <= 1.0 else round(float(confidence), 1)
+        low_conf_int = 1 if low_confidence else 0
 
         col_updates = [
             "total_crates = total_crates + 1",
@@ -220,60 +262,74 @@ class ShiftLogger:
             col_updates.append("overfilled_alerts = overfilled_alerts + 1")
         params.append(self.active_shift_id)
 
-        with self._lock, self._connect() as conn:
-            seq_row = conn.execute(
-                "SELECT COALESCE(MAX(crate_seq), 0) AS max_seq FROM crate_audits WHERE shift_id = ?",
-                (self.active_shift_id,),
-            ).fetchone()
-            next_seq = int(seq_row["max_seq"]) + 1
-            crate_code = f"CRATE-{next_seq:04d}"
+        with self._lock:
+            conn = self._connect(autocommit=True)
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                seq_row = conn.execute(
+                    "SELECT COALESCE(MAX(crate_seq), 0) AS max_seq FROM crate_audits WHERE shift_id = ?",
+                    (self.active_shift_id,),
+                ).fetchone()
+                next_seq = int(seq_row["max_seq"]) + 1
+                crate_code = f"CRATE-{next_seq:04d}"
 
-            cur = conn.execute(
-                """
-                INSERT INTO crate_audits (
-                    shift_id, crate_seq, crate_code, timestamp, crate_type,
-                    pouch_count, expected_pouches, fill_status,
-                    pouch_green, pouch_orange, pouch_purple, track_id, confidence
+                cur = conn.execute(
+                    """
+                    INSERT INTO crate_audits (
+                        shift_id, crate_seq, crate_code, timestamp, crate_type,
+                        pouch_count, expected_pouches, fill_status,
+                        pouch_green, pouch_orange, pouch_purple, track_id, confidence, low_confidence
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        self.active_shift_id,
+                        next_seq,
+                        crate_code,
+                        now_iso,
+                        crate_type,
+                        int(pouch_count),
+                        int(expected_pouches),
+                        fill_status,
+                        int(pouch_green),
+                        int(pouch_orange),
+                        int(pouch_purple),
+                        track_id,
+                        conf_pct,
+                        low_conf_int,
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    self.active_shift_id,
-                    next_seq,
-                    crate_code,
-                    now_iso,
-                    crate_type,
-                    int(pouch_count),
-                    int(expected_pouches),
-                    fill_status,
-                    int(pouch_green),
-                    int(pouch_orange),
-                    int(pouch_purple),
-                    track_id,
-                    conf_pct,
-                ),
-            )
-            conn.execute(
-                """
-                INSERT INTO crossing_events
-                    (shift_id, timestamp, event_type, class_name, track_id, confidence, audit_status)
-                VALUES (?, ?, 'crate', ?, ?, ?, ?)
-                """,
-                (
-                    self.active_shift_id,
-                    now_iso,
-                    crate_type,
-                    track_id,
-                    conf_pct,
-                    f"{crate_code}: {pouch_count}/{expected_pouches} ({fill_status})",
-                ),
-            )
-            conn.execute(
-                f"UPDATE shifts SET {', '.join(col_updates)} WHERE id = ?",
-                tuple(params),
-            )
-            row = conn.execute("SELECT * FROM crate_audits WHERE id = ?", (cur.lastrowid,)).fetchone()
-            return dict(row) if row else {}
+                lc_tag = " [LOW_CONF]" if low_conf_int else ""
+                conn.execute(
+                    """
+                    INSERT INTO crossing_events
+                        (shift_id, timestamp, event_type, class_name, track_id, confidence, audit_status)
+                    VALUES (?, ?, 'crate', ?, ?, ?, ?)
+                    """,
+                    (
+                        self.active_shift_id,
+                        now_iso,
+                        crate_type,
+                        track_id,
+                        conf_pct,
+                        f"{crate_code}: {pouch_count}/{expected_pouches} ({fill_status}){lc_tag}",
+                    ),
+                )
+                conn.execute(
+                    f"UPDATE shifts SET {', '.join(col_updates)} WHERE id = ?",
+                    tuple(params),
+                )
+                row = conn.execute("SELECT * FROM crate_audits WHERE id = ?", (cur.lastrowid,)).fetchone()
+                conn.execute("COMMIT")
+                return dict(row) if row else {}
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
 
     def get_crate_audits(self, shift_id: Optional[int] = None, limit: int = 200) -> List[Dict[str, Any]]:
         target_id = shift_id if shift_id is not None else self.active_shift_id
@@ -332,6 +388,7 @@ class ShiftLogger:
         underfilled = sum(1 for c in crates if c["fill_status"] == "UNDERFILLED")
         overfilled = sum(1 for c in crates if c["fill_status"] == "OVERFILLED")
         empty = sum(1 for c in crates if c["fill_status"] == "EMPTY")
+        low_conf = sum(1 for c in crates if int(c.get("low_confidence", 0) or 0) == 1)
         total_p = sum(int(c["pouch_count"]) for c in crates)
         return {
             "total_crates": len(crates),
@@ -339,6 +396,7 @@ class ShiftLogger:
             "underfilled": underfilled,
             "overfilled": overfilled,
             "empty": empty,
+            "low_confidence": low_conf,
             "crate_pouches_sum": total_p,
         }
 
@@ -433,6 +491,7 @@ class ShiftLogger:
             writer.writerow(["Underfilled Crates (<20)", cs["underfilled"]])
             writer.writerow(["Overfilled Crates (>20)", cs["overfilled"]])
             writer.writerow(["Empty Crates (0/20)", cs["empty"]])
+            writer.writerow(["Low Confidence Crates (<3 frames)", cs["low_confidence"]])
             writer.writerow(["Total Pouches Across Crates", cs["crate_pouches_sum"]])
             writer.writerow(["Tripwire Pouches Total", shift["total_pouches"]])
             writer.writerow([])
@@ -447,14 +506,17 @@ class ShiftLogger:
                 "Orange Pouches",
                 "Purple Pouches",
                 "Confidence (%)",
+                "Low Confidence",
                 "Summary",
             ])
 
             if not crates:
-                writer.writerow(["--", "--", "--", 0, EXPECTED_POUCHES_DEFAULT, "NO CRATES CROSSED YET", 0, 0, 0, 0, "No crates audited in this shift yet"])
+                writer.writerow(["--", "--", "--", 0, EXPECTED_POUCHES_DEFAULT, "NO CRATES CROSSED YET", 0, 0, 0, 0, "NO", "No crates audited in this shift yet"])
             else:
                 for c in crates:
-                    summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({c['fill_status'].lower()})"
+                    is_lc = int(c.get("low_confidence", 0) or 0) == 1
+                    lc_note = " [low confidence]" if is_lc else ""
+                    summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({c['fill_status'].lower()}){lc_note}"
                     writer.writerow([
                         c["crate_code"],
                         (c["timestamp"] or "").replace("T", " "),
@@ -466,6 +528,7 @@ class ShiftLogger:
                         c["pouch_orange"],
                         c["pouch_purple"],
                         c["confidence"],
+                        "YES" if is_lc else "NO",
                         summary_txt,
                     ])
 
@@ -736,13 +799,15 @@ class ShiftLogger:
         else:
             for idx, c in enumerate(crates, start=1):
                 st = c["fill_status"]
+                is_lc = int(c.get("low_confidence", 0) or 0) == 1
                 ts_short = (c["timestamp"] or "").replace("T", " ")
-                remark = f"Crate {c['crate_seq']:04d}: {c['pouch_count']} pouches ({st.lower()})"
+                lc_suffix = " [LOW CONF]" if is_lc else ""
+                remark = f"Crate {c['crate_seq']:04d}: {c['pouch_count']} pouches ({st.lower()}){lc_suffix}"
                 table_data.append([
                     c["crate_code"],
                     ts_short,
                     f"{c['pouch_count']} / {c['expected_pouches']}",
-                    st,
+                    f"{st}*" if is_lc else st,
                     str(c["pouch_green"]),
                     str(c["pouch_orange"]),
                     str(c["pouch_purple"]),

@@ -5,6 +5,10 @@ Unit Tests for Pure Per-Crate Pouch Counting Engine (counting.py)
 Run with: python3 -m unittest tests/test_counting.py -v
 """
 
+import glob
+import os
+import sqlite3
+import tempfile
 import unittest
 
 from counting import (
@@ -14,6 +18,8 @@ from counting import (
     compute_mode_counts,
     format_crate_verdict,
 )
+from shift_logger import ShiftLogger
+from white_balance import WhiteBalanceStore
 
 
 def _crate(tid: int, x1: float, y1: float, x2: float, y2: float, conf: float = 0.92):
@@ -255,6 +261,111 @@ class TestCrateCountingEngine(unittest.TestCase):
         self.assertNotIn(99, eng.counted_crate_track_ids)
         self.assertNotIn(99, eng.track_histories)
         self.assertNotIn(99, eng.track_last_seen)
+
+
+class TestShiftLoggerDurability(unittest.TestCase):
+    def test_synchronous_full_enabled_on_shift_and_wb_connections(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "milma.db")
+            sl = ShiftLogger(db_path)
+            wb = WhiteBalanceStore(db_path)
+            # PRAGMA synchronous=FULL returns 2 in SQLite
+            with sl._connect() as c1:
+                self.assertEqual(c1.execute("PRAGMA synchronous;").fetchone()[0], 2)
+            with wb._connect() as c2:
+                self.assertEqual(c2.execute("PRAGMA synchronous;").fetchone()[0], 2)
+
+    def test_mid_transaction_exception_rolls_back_completely(self):
+        """Addition 4: Forcing an exception during UPDATE shifts leaves zero partial crate/event/shift rows."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "milma.db")
+            sl = ShiftLogger(db_path)
+
+            # Record one valid crate first
+            sl.record_crate_audit("crate", 20, 0, 20, 0, track_id=1, confidence=0.95, low_confidence=False)
+            before_shift = sl.get_active_shift()
+            self.assertEqual(before_shift["total_crates"], 1)
+            self.assertEqual(before_shift["total_pouches"], 20)
+
+            # Install a BEFORE UPDATE trigger on shifts that raises an error mid-transaction
+            # (AFTER crate_audits and crossing_events have already been INSERTed!)
+            with sl._connect() as conn:
+                conn.execute(
+                    """
+                    CREATE TRIGGER fail_shift_update
+                    BEFORE UPDATE ON shifts
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated_mid_tx_failure');
+                    END;
+                    """
+                )
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                sl.record_crate_audit("crate", 18, 0, 18, 0, track_id=2, confidence=0.90, low_confidence=True)
+
+            # Verify rollback: still only 1 crate_audit, 1 crossing_event, and unchanged shift totals!
+            after_shift = sl.get_active_shift()
+            self.assertEqual(after_shift["total_crates"], 1)
+            self.assertEqual(after_shift["total_pouches"], 20)
+            self.assertEqual(after_shift["low_confidence_crates"], 0)
+            self.assertEqual(len(sl.get_crate_audits()), 1)
+            with sl._connect() as conn:
+                ev_cnt = conn.execute("SELECT COUNT(*) FROM crossing_events").fetchone()[0]
+                self.assertEqual(ev_cnt, 1)
+
+    def test_auto_migration_creates_backup_and_preserves_existing_shift_data(self):
+        """Pre-migration backup is written to data/backups/ and existing rows survive migration."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "milma_shifts.db")
+            # Create a legacy DB without the low_confidence column
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE shifts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    shift_code TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT,
+                    total_pouches INTEGER NOT NULL DEFAULT 0, total_crates INTEGER NOT NULL DEFAULT 0,
+                    pouch_green INTEGER NOT NULL DEFAULT 0, pouch_orange INTEGER NOT NULL DEFAULT 0,
+                    pouch_purple INTEGER NOT NULL DEFAULT 0, empty_trays INTEGER NOT NULL DEFAULT 0,
+                    underfilled_alerts INTEGER NOT NULL DEFAULT 0, overfilled_alerts INTEGER NOT NULL DEFAULT 0,
+                    notes TEXT DEFAULT ''
+                );
+                CREATE TABLE crossing_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, shift_id INTEGER NOT NULL,
+                    timestamp TEXT NOT NULL, event_type TEXT NOT NULL, class_name TEXT NOT NULL,
+                    track_id INTEGER, confidence REAL, audit_status TEXT
+                );
+                CREATE TABLE crate_audits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, shift_id INTEGER NOT NULL,
+                    crate_seq INTEGER NOT NULL, crate_code TEXT NOT NULL, timestamp TEXT NOT NULL,
+                    crate_type TEXT NOT NULL, pouch_count INTEGER NOT NULL DEFAULT 0,
+                    expected_pouches INTEGER NOT NULL DEFAULT 20, fill_status TEXT NOT NULL,
+                    pouch_green INTEGER NOT NULL DEFAULT 0, pouch_orange INTEGER NOT NULL DEFAULT 0,
+                    pouch_purple INTEGER NOT NULL DEFAULT 0, track_id INTEGER, confidence REAL
+                );
+                INSERT INTO shifts (shift_code, started_at, total_crates, total_pouches)
+                    VALUES ('LEGACY-SHIFT', '2026-12-03T08:00:00', 1, 20);
+                INSERT INTO crate_audits (shift_id, crate_seq, crate_code, timestamp, crate_type, pouch_count, fill_status)
+                    VALUES (1, 1, 'CRATE-0001', '2026-12-03T08:01:00', 'crate', 20, 'FILLED');
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            sl = ShiftLogger(db_path)
+            backups = glob.glob(os.path.join(tmpdir, "backups", "milma_shifts_pre_migration_*.db"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(sl.get_active_shift()["shift_code"], "LEGACY-SHIFT")
+            audits = sl.get_crate_audits()
+            self.assertEqual(len(audits), 1)
+            self.assertEqual(audits[0]["low_confidence"], 0)
+
+            # New low-confidence crate records and shows in active_shift + CSV
+            sl.record_crate_audit("crate", 19, 19, 0, 0, track_id=9, confidence=0.8, low_confidence=True)
+            self.assertEqual(sl.get_active_shift()["low_confidence_crates"], 1)
+            csv_txt = sl.export_shift_csv()
+            self.assertIn("Low Confidence", csv_txt)
+            self.assertIn("YES", csv_txt)
 
 
 if __name__ == "__main__":
