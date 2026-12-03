@@ -34,6 +34,7 @@ from ultralytics import YOLO
 from auth import PIN_NOT_CONFIGURED_MSG, SupervisorAuthManager, register_auth_routes
 from baumer_camera import BaumerCamera
 from counting import CrateCountingEngine
+from remote_access import RemoteAccessMonitor
 from shift_logger import CrateAuditRetryQueue, ShiftLogger
 from hailo_detector import HailoYOLODetector, is_hailo_available
 from white_balance import (
@@ -1347,6 +1348,7 @@ class BaumerStreamController:
 
 
 stream_controller = BaumerStreamController()
+remote_access_monitor = RemoteAccessMonitor(cache_ttl_s=30.0, timeout_s=2.0)
 _processing_fps: float = 0.0
 
 
@@ -1789,6 +1791,7 @@ def get_status():
     payload["auth"] = auth_manager.get_public_status(session, client_ip=request.remote_addr or "")
     payload["db_health"] = get_db_health_status()
     payload["camera_stream"] = get_camera_stream_telemetry()
+    payload["remote_access"] = remote_access_monitor.get_status()
     return jsonify(payload)
 
 
