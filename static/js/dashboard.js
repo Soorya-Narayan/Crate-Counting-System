@@ -165,6 +165,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Audit & Tracking Elements
     const crateAuditBadge = document.getElementById('crateAuditBadge');
     const cratePouchesCount = document.getElementById('cratePouchesCount');
+    const loosePouchesCount = document.getElementById('loosePouchesCount');
+    const lowConfCratesCount = document.getElementById('lowConfCratesCount');
     const tripwireCrossedCount = document.getElementById('tripwireCrossedCount');
     const cratesInViewCount = document.getElementById('cratesInViewCount');
     const cratesCrossedCount = document.getElementById('cratesCrossedCount');
@@ -182,6 +184,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const shiftGreenPouches = document.getElementById('shiftGreenPouches');
     const shiftOrangePouches = document.getElementById('shiftOrangePouches');
     const shiftPurplePouches = document.getElementById('shiftPurplePouches');
+    const shiftLowConfCrates = document.getElementById('shiftLowConfCrates');
     const shiftHistoryBody = document.getElementById('shiftHistoryBody');
 
     let isInteracting = false;
@@ -232,26 +235,44 @@ document.addEventListener('DOMContentLoaded', () => {
         // 3. Active Shift Summary (SQLite WAL)
         if (data.active_shift) {
             const sh = data.active_shift;
+            const lowConf = Number(sh.low_confidence_crates || 0);
             if (activeShiftMeta && sh.shift_code) {
-                activeShiftMeta.textContent = `Active Shift: ${sh.shift_code} | Started ${(sh.started_at || '').replace('T', ' ')}`;
+                activeShiftMeta.textContent = `Active Shift: ${sh.shift_code} | Started ${(sh.started_at || '').replace('T', ' ')} | Low Conf: ${lowConf}`;
             }
             if (shiftTotalCrates) shiftTotalCrates.textContent = (sh.total_crates || 0).toLocaleString();
             if (shiftTotalPouches) shiftTotalPouches.textContent = (sh.total_pouches || 0).toLocaleString();
             if (shiftGreenPouches) shiftGreenPouches.textContent = (sh.pouch_green || 0).toLocaleString();
             if (shiftOrangePouches) shiftOrangePouches.textContent = (sh.pouch_orange || 0).toLocaleString();
             if (shiftPurplePouches) shiftPurplePouches.textContent = (sh.pouch_purple || 0).toLocaleString();
+            if (shiftLowConfCrates) shiftLowConfCrates.textContent = lowConf.toLocaleString();
         }
 
         // 4. Audit Verdict & Counters
         if (crateAuditBadge && data.last_audit_status) {
             crateAuditBadge.textContent = data.last_audit_status;
-            crateAuditBadge.className = `kpi-value ${data.last_audit_class || 'badge-pass'}`;
+            crateAuditBadge.className = `kpi-value ${data.last_audit_class || 'badge-neutral'}`;
         }
 
         const isPouchActive = data.detect_pouches !== false;
         if (cratePouchesCount) {
-            cratePouchesCount.textContent = isPouchActive ? `${data.current_crate_pouches || 0} / 20` : 'PAUSED';
+            if (!isPouchActive) {
+                cratePouchesCount.textContent = 'PAUSED';
+            } else if (data.current_crate_pouches === null || data.current_crate_pouches === undefined) {
+                cratePouchesCount.textContent = '\u2014';
+            } else {
+                cratePouchesCount.textContent = `${data.current_crate_pouches} / 20`;
+            }
             cratePouchesCount.style.opacity = isPouchActive ? '1' : '0.45';
+        }
+        if (loosePouchesCount) {
+            loosePouchesCount.textContent = isPouchActive ? (data.loose_pouches_in_view || 0).toLocaleString() : '0';
+        }
+        if (lowConfCratesCount) {
+            const lowConfVal = data.low_confidence_crates !== undefined
+                ? data.low_confidence_crates
+                : (data.active_shift ? data.active_shift.low_confidence_crates : 0);
+            lowConfCratesCount.textContent = (lowConfVal || 0).toLocaleString();
+            lowConfCratesCount.style.color = (lowConfVal || 0) > 0 ? '#fbbf24' : '';
         }
         if (tripwireCrossedCount && data.total_counted_pouches !== undefined) {
             tripwireCrossedCount.textContent = (data.total_counted_pouches).toLocaleString();

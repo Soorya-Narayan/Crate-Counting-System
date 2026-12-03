@@ -20,6 +20,7 @@ from flask import Flask, render_template, Response, jsonify, request
 from ultralytics import YOLO
 
 from baumer_camera import BaumerCamera
+from counting import CrateCountingEngine
 from shift_logger import ShiftLogger
 from hailo_detector import HailoYOLODetector, is_hailo_available
 from white_balance import (
@@ -258,17 +259,22 @@ detection_filters = {
     "detect_crates": True
 }
 
+counting_lock = threading.Lock()
+_restored_last_crate = shift_logger.get_last_crate_audit()
+counting_engine = CrateCountingEngine(
+    initial_total_crates=int(_restored_shift.get("total_crates", 0)),
+    initial_total_pouches=int(_restored_shift.get("total_pouches", 0)),
+    initial_last_crate=_restored_last_crate,
+)
+
 tracker_state = {
     "total_counted_pouches": int(_restored_shift.get("total_pouches", 0)),
     "total_counted_crates": int(_restored_shift.get("total_crates", 0)),
     "pulse_frames": 0,
-    "counted_track_ids": set(),
-    "counted_crate_track_ids": set(),
-    "track_prev_positions": {},
-    "crate_pouch_peaks": {},
-    "last_audit_status": "NOMINAL (20/20)",
-    "last_audit_class": "badge-pass",
-    "current_crate_pouches": 0,
+    "last_audit_status": counting_engine.last_audit_status,
+    "last_audit_class": counting_engine.last_audit_class,
+    "current_crate_pouches": None,
+    "loose_pouches_in_view": 0,
     "current_crates_count": 0
 }
 
@@ -280,7 +286,7 @@ latest_telemetry: Dict[str, Any] = {
     "inference_engine": inference_engine,
     "active_shift": _restored_shift,
     "fps": 0.0,
-    "exposure_ms": 30.0,
+    "exposure_ms": baumer_exposure_ms,
     "camera_rotation": camera_rotation,
     "lens_settings": lens_settings,
     "detected_objects": [],
@@ -291,10 +297,12 @@ latest_telemetry: Dict[str, Any] = {
     "detect_crates": True,
     "total_counted_pouches": int(_restored_shift.get("total_pouches", 0)),
     "total_counted_crates": int(_restored_shift.get("total_crates", 0)),
-    "current_crate_pouches": 0,
+    "current_crate_pouches": None,
+    "loose_pouches_in_view": 0,
+    "low_confidence_crates": int(_restored_shift.get("low_confidence_crates", 0)),
     "current_crates_count": 0,
-    "last_audit_status": "NOMINAL (20/20)",
-    "last_audit_class": "badge-pass"
+    "last_audit_status": counting_engine.last_audit_status,
+    "last_audit_class": counting_engine.last_audit_class
 }
 
 frame_cond = threading.Condition()
@@ -642,103 +650,60 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     pouch_items = [it for it in filtered_items if "pouch" in it["obj_name"]]
     crate_items = [it for it in filtered_items if it["obj_name"] in ["crate", "empty_tray"]]
 
-    crate_pouch_count = len(pouch_items) if detect_pouches else 0
-    crates_in_view = len(crate_items) if detect_crates else 0
-    tracker_state["current_crate_pouches"] = crate_pouch_count
-    tracker_state["current_crates_count"] = crates_in_view
-
-    # Tripwire Line Crossing Logic (Crate-Gated: pouches are ONLY added to shift totals
-    # when their crate crosses the tripwire, ensuring 100% crate-to-pouch reconciliation)
+    # Pure Per-Crate Counting Engine (2% exclusive assignment, bounded mode history,
+    # last-seen 60s pruning, low-confidence flag, approaching-crate & loose-pouch metrics)
     line_y = int(tripwire_settings.get("y_norm", 0.52) * h)
     now_time = time.monotonic()
 
-    if detect_crates:
-        for item in crate_items:
-            tid = item["track_id"]
-            cx, cy = item["center"]
-            bx1, by1, bx2, by2 = item["bbox"]
-            if tid is not None:
-                # Count pouches spatially contained within this specific crate (6% rim margin)
-                if detect_pouches:
-                    mx = int((bx2 - bx1) * 0.06)
-                    my = int((by2 - by1) * 0.06)
-                    in_crate = [
-                        p for p in pouch_items
-                        if (bx1 - mx) <= p["center"][0] <= (bx2 + mx)
-                        and (by1 - my) <= p["center"][1] <= (by2 + my)
-                    ]
-                    cur_total = len(in_crate)
-                    cur_green = sum(1 for p in in_crate if p["obj_name"] == "pouch_green")
-                    cur_orange = sum(1 for p in in_crate if p["obj_name"] == "pouch_orange")
-                    cur_purple = sum(1 for p in in_crate if p["obj_name"] == "pouch_purple")
-                else:
-                    cur_total = cur_green = cur_orange = cur_purple = 0
+    with counting_lock:
+        count_res = counting_engine.process_frame(
+            crate_items=crate_items,
+            pouch_items=pouch_items,
+            line_y=line_y,
+            now_time=now_time,
+            detect_crates=detect_crates,
+            detect_pouches=detect_pouches,
+        )
 
-                # Track peak stable pouch count for this crate while in camera view
-                prev_peak = tracker_state["crate_pouch_peaks"].get(tid)
-                if prev_peak is None or cur_total >= prev_peak["total"]:
-                    tracker_state["crate_pouch_peaks"][tid] = {
-                        "total": cur_total,
-                        "green": cur_green,
-                        "orange": cur_orange,
-                        "purple": cur_purple,
-                        "ts": now_time,
-                    }
+    for ev in count_res["crossed_events"]:
+        tracker_state["pulse_frames"] = 8
+        try:
+            saved_audit = shift_logger.record_crate_audit(
+                crate_type=ev["crate_type"],
+                pouch_count=ev["pouch_count"],
+                pouch_green=ev["pouch_green"],
+                pouch_orange=ev["pouch_orange"],
+                pouch_purple=ev["pouch_purple"],
+                track_id=ev["track_id"],
+                confidence=ev["confidence"],
+                expected_pouches=ev["expected_pouches"],
+                low_confidence=ev["low_confidence"],
+            )
+            if saved_audit and saved_audit.get("crate_code"):
+                with counting_lock:
+                    counting_engine.set_last_crossed_crate(
+                        crate_code=saved_audit["crate_code"],
+                        pouch_count=ev["pouch_count"],
+                        expected_pouches=ev["expected_pouches"],
+                        low_confidence=ev["low_confidence"],
+                    )
+                    count_res["last_audit_status"] = counting_engine.last_audit_status
+                    count_res["last_audit_class"] = counting_engine.last_audit_class
+        except Exception as e:
+            logger.warning(f"Shift log crate audit write error: {e}")
 
-                prev_info = tracker_state["track_prev_positions"].get(tid)
-                if prev_info is not None:
-                    prev_cx, prev_cy, _ = prev_info
-                    if (prev_cy < line_y <= cy) or (prev_cy > line_y >= cy):
-                        if tid not in tracker_state["counted_crate_track_ids"]:
-                            tracker_state["counted_crate_track_ids"].add(tid)
-                            snap = tracker_state["crate_pouch_peaks"].get(
-                                tid, {"total": cur_total, "green": cur_green, "orange": cur_orange, "purple": cur_purple}
-                            )
-                            tracker_state["total_counted_crates"] += 1
-                            if detect_pouches:
-                                tracker_state["total_counted_pouches"] += snap["total"]
-                            tracker_state["pulse_frames"] = 8
-                            try:
-                                shift_logger.record_crate_audit(
-                                    crate_type=item["obj_name"],
-                                    pouch_count=snap["total"],
-                                    pouch_green=snap["green"],
-                                    pouch_orange=snap["orange"],
-                                    pouch_purple=snap["purple"],
-                                    track_id=tid,
-                                    confidence=item["conf"],
-                                )
-                            except Exception as e:
-                                logger.warning(f"Shift log crate audit write error: {e}")
-                tracker_state["track_prev_positions"][tid] = (cx, cy, now_time)
+    approaching_pouches = count_res["approaching_crate_pouches"]
+    loose_pouches_in_view = count_res["loose_pouches_in_view"]
+    crates_in_view = count_res["crates_in_view"]
+    active_tracks_count = count_res["active_tracks_count"]
 
-    # Clean old tracks (> 30s)
-    if len(tracker_state["track_prev_positions"]) > 400:
-        tracker_state["track_prev_positions"] = {
-            k: v for k, v in tracker_state["track_prev_positions"].items()
-            if now_time - v[2] < 30.0
-        }
-        tracker_state["crate_pouch_peaks"] = {
-            k: v for k, v in tracker_state["crate_pouch_peaks"].items()
-            if now_time - v["ts"] < 30.0
-        }
-
-    # Crate Audit Verdict
-    if not detect_pouches:
-        tracker_state["last_audit_status"] = "POUCH DETECTION PAUSED"
-        tracker_state["last_audit_class"] = "badge-warn"
-    elif crate_pouch_count == 20:
-        tracker_state["last_audit_status"] = "PASSED: NOMINAL (20/20)"
-        tracker_state["last_audit_class"] = "badge-pass"
-    elif crate_pouch_count in [18, 19]:
-        tracker_state["last_audit_status"] = f"DEFECT: UNDERFILLED ({crate_pouch_count}/20)"
-        tracker_state["last_audit_class"] = "badge-fail"
-    elif crate_pouch_count > 20:
-        tracker_state["last_audit_status"] = f"DEFECT: OVERFILLED ({crate_pouch_count}/20)"
-        tracker_state["last_audit_class"] = "badge-fail"
-    elif crate_pouch_count == 0:
-        tracker_state["last_audit_status"] = "EMPTY CONVEYOR / TRAY"
-        tracker_state["last_audit_class"] = "badge-warn"
+    tracker_state["current_crate_pouches"] = approaching_pouches
+    tracker_state["loose_pouches_in_view"] = loose_pouches_in_view
+    tracker_state["current_crates_count"] = crates_in_view
+    tracker_state["total_counted_crates"] = count_res["total_counted_crates"]
+    tracker_state["total_counted_pouches"] = count_res["total_counted_pouches"]
+    tracker_state["last_audit_status"] = count_res["last_audit_status"]
+    tracker_state["last_audit_class"] = count_res["last_audit_class"]
 
     # ==========================================================================
     # INDUSTRIAL CAMERA HUD OVERLAYS (Goose Azure/Aqua + MEXai Cyan/Magenta)
@@ -877,8 +842,13 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     cv2.putText(annotated, "|  CONVEYOR INSPECTION", (86 if w < 1200 else 98, int(hud_h * 0.68)),
                 hud_font, hud_scale * 0.88, (215, 225, 238), 1, cv2.LINE_AA)
 
-    # Compact Right Tally
-    pouch_status_str = f"POUCHES: {crate_pouch_count}/20" if detect_pouches else "POUCHES: OFF"
+    # Compact Right Tally (consistent with per-crate approaching count & loose pouches)
+    if not detect_pouches:
+        pouch_status_str = "IN CRATE: OFF"
+    elif approaching_pouches is None:
+        pouch_status_str = f"IN CRATE: --  |  LOOSE: {loose_pouches_in_view}"
+    else:
+        pouch_status_str = f"IN CRATE: {approaching_pouches}/20  |  LOOSE: {loose_pouches_in_view}"
     crate_status_str = f"CRATES: {crates_in_view}" if detect_crates else "CRATES: OFF"
     tally_str = f"{crate_status_str}   |   {pouch_status_str}"
     (tw, _), _ = cv2.getTextSize(tally_str, hud_font, hud_scale * 0.85, 1)
@@ -918,14 +888,15 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
         "total_detections": len(detected_items),
         "detect_pouches": detect_pouches,
         "detect_crates": detect_crates,
-        "current_crate_pouches": crate_pouch_count,
+        "current_crate_pouches": approaching_pouches,
+        "loose_pouches_in_view": loose_pouches_in_view,
         "total_counted_pouches": tracker_state["total_counted_pouches"],
         "current_crates_count": crates_in_view,
         "total_counted_crates": tracker_state["total_counted_crates"],
         "last_audit_status": tracker_state["last_audit_status"],
         "last_audit_class": tracker_state["last_audit_class"],
         "roi_enabled": is_roi_enabled,
-        "active_tracks_count": len(tracker_state["track_prev_positions"])
+        "active_tracks_count": active_tracks_count
     }
 
     return annotated, telemetry
@@ -1158,7 +1129,8 @@ def video_capture_worker():
                     "total_detections": 0,
                     "detect_pouches": detection_filters.get("detect_pouches", True),
                     "detect_crates": detection_filters.get("detect_crates", True),
-                    "current_crate_pouches": 0,
+                    "current_crate_pouches": None,
+                    "loose_pouches_in_view": 0,
                     "total_counted_pouches": tracker_state["total_counted_pouches"],
                     "current_crates_count": 0,
                     "total_counted_crates": tracker_state["total_counted_crates"],
@@ -1180,6 +1152,7 @@ def video_capture_worker():
 
             ret, jpeg = cv2.imencode('.jpg', stream_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
             if ret:
+                active_shift_snap = shift_logger.get_active_shift()
                 with frame_cond:
                     latest_jpeg_frame = jpeg.tobytes()
                     latest_frame_id += 1
@@ -1187,7 +1160,7 @@ def video_capture_worker():
                         "camera_source": camera_source,
                         "camera_connected": baumer_connected,
                         "inference_engine": inference_engine,
-                        "active_shift": shift_logger.get_active_shift(),
+                        "active_shift": active_shift_snap,
                         "fps": current_fps,
                         "exposure_ms": baumer_exposure_ms,
                         "camera_rotation": camera_rotation,
@@ -1200,6 +1173,8 @@ def video_capture_worker():
                         "detect_pouches": telemetry["detect_pouches"],
                         "detect_crates": telemetry["detect_crates"],
                         "current_crate_pouches": telemetry["current_crate_pouches"],
+                        "loose_pouches_in_view": telemetry.get("loose_pouches_in_view", 0),
+                        "low_confidence_crates": int(active_shift_snap.get("low_confidence_crates", 0)),
                         "total_counted_pouches": telemetry["total_counted_pouches"],
                         "current_crates_count": telemetry["current_crates_count"],
                         "total_counted_crates": telemetry["total_counted_crates"],
@@ -1335,7 +1310,8 @@ def set_rotation():
         camera_rotation = _normalize_rotation(camera_rotation + step)
 
     # Clear transient previous track positions so a live flip never triggers a false crossing
-    tracker_state["track_prev_positions"].clear()
+    with counting_lock:
+        counting_engine.clear_transient_positions()
     _save_camera_rotation(camera_rotation)
     logger.info(f"Camera orientation updated to {camera_rotation}°")
     return jsonify({"camera_rotation": camera_rotation})
@@ -1707,12 +1683,14 @@ def reset_tripwire():
     data = request.json or {}
     notes = str(data.get("notes", "")).strip()
     new_shift = shift_logger.start_new_shift(notes=notes)
+    with counting_lock:
+        counting_engine.reset_shift(0, 0, last_crate=None)
     tracker_state["total_counted_pouches"] = 0
     tracker_state["total_counted_crates"] = 0
-    tracker_state["counted_track_ids"].clear()
-    tracker_state["counted_crate_track_ids"].clear()
-    tracker_state["track_prev_positions"].clear()
-    tracker_state["crate_pouch_peaks"].clear()
+    tracker_state["current_crate_pouches"] = None
+    tracker_state["loose_pouches_in_view"] = 0
+    tracker_state["last_audit_status"] = counting_engine.last_audit_status
+    tracker_state["last_audit_class"] = counting_engine.last_audit_class
     return jsonify({
         "total_counted_pouches": 0,
         "total_counted_crates": 0,
@@ -1725,16 +1703,15 @@ def reset_all_shift_data():
     """Completely clears all shift logs, crate audits, and live screen counters to start fresh."""
     global tracker_state
     fresh_shift = shift_logger.reset_all_data()
+    with counting_lock:
+        counting_engine.reset_shift(0, 0, last_crate=None)
     tracker_state["total_counted_pouches"] = 0
     tracker_state["total_counted_crates"] = 0
-    tracker_state["current_crate_pouches"] = 0
+    tracker_state["current_crate_pouches"] = None
+    tracker_state["loose_pouches_in_view"] = 0
     tracker_state["current_crates_count"] = 0
-    tracker_state["counted_track_ids"].clear()
-    tracker_state["counted_crate_track_ids"].clear()
-    tracker_state["track_prev_positions"].clear()
-    tracker_state["crate_pouch_peaks"].clear()
-    tracker_state["last_audit_status"] = "EMPTY CONVEYOR / TRAY"
-    tracker_state["last_audit_class"] = "badge-warn"
+    tracker_state["last_audit_status"] = counting_engine.last_audit_status
+    tracker_state["last_audit_class"] = counting_engine.last_audit_class
     return jsonify({
         "total_counted_pouches": 0,
         "total_counted_crates": 0,

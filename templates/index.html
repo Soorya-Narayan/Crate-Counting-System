@@ -90,7 +90,7 @@
                                 <span id="wbModeBadge" class="wb-badge wb-uncalibrated font-mono" title="Active White Balance Mode">WB: NOT CALIBRATED</span>
                             </div>
                             <div class="verdict-display">
-                                <span class="kpi-value badge-pass" id="crateAuditBadge">NOMINAL (20/20)</span>
+                                <span class="kpi-value badge-neutral" id="crateAuditBadge">NO CRATE CROSSED YET</span>
                             </div>
                         </section>
 
@@ -99,7 +99,7 @@
                             <div class="kpi-tile kpi-hero-goose">
                                 <span class="kpi-label">CRATES CROSSED</span>
                                 <span class="kpi-big font-mono text-goose" id="cratesCrossedCount">0</span>
-                                <span class="kpi-sub">Tripwire verified</span>
+                                <span class="kpi-sub">Tripwire verified &middot; Low conf: <strong id="lowConfCratesCount" class="font-mono">0</strong></span>
                             </div>
 
                             <div class="kpi-tile kpi-hero-mexai">
@@ -110,8 +110,8 @@
 
                             <div class="kpi-tile">
                                 <span class="kpi-label">POUCHES IN CRATE</span>
-                                <span class="kpi-med font-mono text-cyan" id="cratePouchesCount">0 / 20</span>
-                                <span class="kpi-sub">Current frame</span>
+                                <span class="kpi-med font-mono text-cyan" id="cratePouchesCount">&mdash;</span>
+                                <span class="kpi-sub">Next crate &middot; Loose: <strong id="loosePouchesCount" class="font-mono">0</strong></span>
                             </div>
 
                             <div class="kpi-tile">
@@ -335,6 +335,10 @@
                             <div class="shift-stat">
                                 <span class="shift-stat-label">PURPLE POUCHES</span>
                                 <span class="shift-stat-val font-mono" style="color:#d946ef" id="shiftPurplePouches">0</span>
+                            </div>
+                            <div class="shift-stat">
+                                <span class="shift-stat-label">LOW CONF CRATES</span>
+                                <span class="shift-stat-val font-mono" style="color:#fbbf24" id="shiftLowConfCrates">0</span>
                             </div>
                         </div>
 
