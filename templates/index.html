@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/style.css?v=2.4">
+    <link rel="stylesheet" href="/static/css/style.css?v=2.5">
 </head>
 <body>
     <!-- Minimalist Industrial Boot / Refresh Splash Screen -->
@@ -85,7 +85,10 @@
                     <aside class="telemetry-rail">
                         <!-- Quality Audit Status -->
                         <section class="panel-card audit-verdict-card">
-                            <div class="panel-kicker">CONVEYOR QUALITY AUDIT</div>
+                            <div class="panel-header-compact">
+                                <div class="panel-kicker" style="margin-bottom:0;">CONVEYOR QUALITY AUDIT</div>
+                                <span id="wbModeBadge" class="wb-badge wb-uncalibrated font-mono" title="Active White Balance Mode">WB: NOT CALIBRATED</span>
+                            </div>
                             <div class="verdict-display">
                                 <span class="kpi-value badge-pass" id="crateAuditBadge">NOMINAL (20/20)</span>
                             </div>
@@ -156,14 +159,34 @@
                  ============================================================ -->
             <div id="viewOptions" class="view-pane">
                 <div class="options-grid">
-                    <!-- Top Left: Optical & Colour Correction -->
+                    <!-- Top Left: Optical, White Balance & Colour Correction -->
                     <section class="panel-card options-calibration-card">
                         <div class="panel-header-compact">
-                            <h4>OPTICAL &amp; COLOUR CORRECTION</h4>
+                            <h4>OPTICAL &amp; WHITE BALANCE CALIBRATION</h4>
                             <div class="options-meta-pills font-mono">
+                                <span id="wbEffectiveGains">Gains: 1.00 / 1.00 / 1.00</span>
+                                <span class="meta-dot"></span>
                                 <span id="telemetryFps">-- FPS</span>
                                 <span class="meta-dot"></span>
                                 <span id="telemetryExp">Exp: 30.0 ms</span>
+                            </div>
+                        </div>
+
+                        <!-- WB Mode Selector & Saved Profile Controls -->
+                        <div class="wb-control-bar">
+                            <div class="wb-mode-group">
+                                <span class="preset-label font-mono">WB MODE</span>
+                                <button id="btnWbModeLocked" class="btn btn-compact active" data-wb-mode="LOCKED" title="Production mode: locked to saved SQLite calibration profile">Locked</button>
+                                <button id="btnWbModeManual" class="btn btn-compact" data-wb-mode="MANUAL" title="Manual R/G/B gains and Temperature/Tint sliders">Manual</button>
+                                <button id="btnWbModeAuto" class="btn btn-compact" data-wb-mode="AUTO" title="Assist only: Shades-of-Grey p=6 with temporal EMA smoothing">Auto (Assist)</button>
+                            </div>
+                            <div class="wb-profile-group">
+                                <select id="wbProfileSelect" class="wb-select font-mono" title="Select Saved Calibration Profile">
+                                    <option value="">Uncalibrated (Neutral 1,1,1)</option>
+                                </select>
+                                <button id="btnWbLockCurrent" class="btn btn-compact" title="Freeze current AUTO or MANUAL gains into a saved LOCKED profile">Lock Current</button>
+                                <button id="btnWbDeleteProfile" class="btn btn-compact" title="Delete selected saved WB profile">Delete</button>
+                                <button id="btnWbLegacyToggle" class="btn btn-compact" title="Fallback toggle: revert to legacy post-tone colour pipeline">Pipeline: Linear</button>
                             </div>
                         </div>
 
@@ -193,12 +216,12 @@
                                 <input type="range" id="saturationRange" min="0.00" max="2.40" value="1.35" step="0.05" class="range-slider">
                             </div>
 
-                            <div class="ribbon-item">
+                            <div class="ribbon-item" id="wrapTempSlider">
                                 <label for="tempRange">Temperature <span class="font-mono val-cyan" id="tempVal">0</span></label>
                                 <input type="range" id="tempRange" min="-50" max="50" value="0" step="1" class="range-slider slider-temp">
                             </div>
 
-                            <div class="ribbon-item">
+                            <div class="ribbon-item" id="wrapTintSlider">
                                 <label for="tintRange">Tint <span class="font-mono val-cyan" id="tintVal">0</span></label>
                                 <input type="range" id="tintRange" min="-50" max="50" value="0" step="1" class="range-slider slider-tint">
                             </div>
@@ -208,19 +231,19 @@
                                 <input type="range" id="hueRange" min="-30" max="30" value="0" step="1" class="range-slider">
                             </div>
 
-                            <div class="ribbon-item">
+                            <div class="ribbon-item" id="wrapRedSlider">
                                 <label for="redGainRange">Red Gain <span class="font-mono val-red"><span id="redGainVal">1.00</span>x</span></label>
-                                <input type="range" id="redGainRange" min="0.50" max="1.80" value="1.00" step="0.02" class="range-slider slider-red">
+                                <input type="range" id="redGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-red">
                             </div>
 
-                            <div class="ribbon-item">
+                            <div class="ribbon-item" id="wrapGreenSlider">
                                 <label for="greenGainRange">Green Gain <span class="font-mono val-green"><span id="greenGainVal">1.00</span>x</span></label>
-                                <input type="range" id="greenGainRange" min="0.50" max="1.80" value="1.00" step="0.02" class="range-slider slider-green">
+                                <input type="range" id="greenGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-green">
                             </div>
 
-                            <div class="ribbon-item">
+                            <div class="ribbon-item" id="wrapBlueSlider">
                                 <label for="blueGainRange">Blue Gain <span class="font-mono val-blue"><span id="blueGainVal">1.00</span>x</span></label>
-                                <input type="range" id="blueGainRange" min="0.50" max="1.80" value="1.00" step="0.02" class="range-slider slider-blue">
+                                <input type="range" id="blueGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-blue">
                             </div>
 
                             <div class="ribbon-item">
@@ -233,32 +256,44 @@
                             <span class="preset-label font-mono">PRESETS</span>
                             <button id="btnPresetDairy" class="btn btn-compact" title="Tuned for Dairy Overhead LED Bar Light">Dairy LED</button>
                             <button id="btnPresetNeutral" class="btn btn-compact" title="Flat Neutral Calibration (1.0x Gains)">Neutral</button>
-                            <button id="btnPresetWarm" class="btn btn-compact" title="Warmer Tone for Cool Industrial Lighting">Warm</button>
-                            <button id="btnPresetCool" class="btn btn-compact" title="Cooler Crisp White Balance">Cool</button>
-                            <button id="awbToggle" class="btn btn-compact active" title="Toggle Automatic Gray-World White Balance">Auto WB: ON</button>
-                        </div>
-
-                        <div class="options-action-row">
+                            <button id="btnPresetWarm" class="btn btn-compact" title="Warmer Tone Profile">Warm</button>
+                            <button id="btnPresetCool" class="btn btn-compact" title="Cooler Crisp Profile">Cool</button>
+                            <span class="preset-divider" aria-hidden="true"></span>
                             <button id="btnTogglePouches" class="btn btn-compact btn-detection btn-pouch active"><span>Pouches: ON</span></button>
                             <button id="btnToggleCrates" class="btn btn-compact btn-detection btn-crate active"><span>Crates: ON</span></button>
-                            <button id="btnToggleRoi" class="btn btn-compact btn-secondary active"><span>Conveyor ROI: ON</span></button>
+                            <button id="btnToggleRoi" class="btn btn-compact btn-secondary active"><span>ROI: ON</span></button>
                             <button id="btnRotateOptions" class="btn btn-compact btn-secondary active" title="Rotate Camera View (0 / 90 / 180 / 270 deg)"><span>Rotate: 180&deg;</span></button>
                             <button id="btnSnapshot" class="btn btn-compact btn-secondary"><span>Capture Frame</span></button>
-                            <button id="btnResetLens" class="btn btn-compact btn-secondary"><span>Reset Defaults</span></button>
+                            <button id="btnResetLens" class="btn btn-compact btn-secondary" title="Reset exposure & tone sliders (preserves saved WB profiles)"><span>Reset Defaults</span></button>
                         </div>
                     </section>
 
-                    <!-- Top Right: Live Colour Preview & Detections -->
+                    <!-- Top Right: Reference WB Calibration Preview, Drift Monitor & Pouch Colour Check -->
                     <section class="panel-card options-detections-card">
                         <div class="panel-header-compact">
-                            <h4>LIVE COLOUR PREVIEW</h4>
-                            <span class="panel-meta">Real-time ISP output</span>
+                            <h4>REFERENCE WB CALIBRATION &amp; COLOUR CHECK</h4>
+                            <span class="panel-meta" id="wbPreviewHint">Click or drag over grey card / white paper</span>
                         </div>
-                        <div class="options-preview-wrap">
-                            <img id="optionsVideoPreview" src="" alt="Live Colour Preview" class="options-preview-img">
+
+                        <div class="options-preview-wrap" id="optionsPreviewWrap">
+                            <img id="optionsVideoPreview" src="" alt="Live Colour Preview" class="options-preview-img" draggable="false">
+                            <div id="wbRoiOverlay" class="wb-roi-box hidden"></div>
+                            <div id="wbDriftOverlay" class="wb-drift-box hidden" title="Pinned Reference Drift Tile"></div>
                         </div>
-                        <div class="detected-chips-container" id="detectedChipsContainer">
-                            <span class="empty-state">Awaiting crates or milk pouches on conveyor...</span>
+
+                        <!-- Calibration Controls & Before/After Feedback -->
+                        <div class="wb-calib-row">
+                            <input type="text" id="wbProfileNameInput" class="wb-input font-mono" value="Line 1 - Dairy LED" placeholder="Profile name..." maxlength="40">
+                            <button id="btnWbCalibrate" class="btn btn-compact" title="Sample 15 raw frames on drawn patch & lock calibrated WB">Calibrate WB</button>
+                            <button id="btnWbSetAutoRoi" class="btn btn-compact" title="Restrict AUTO assist mode to drawn belt region">Belt ROI</button>
+                            <button id="btnWbDriftToggle" class="btn btn-compact" title="Pin drawn tile for periodic drift warnings (warn-only in LOCKED mode)">Drift: OFF</button>
+                        </div>
+
+                        <div id="wbCalibResult" class="wb-calib-result font-mono hidden"></div>
+
+                        <!-- Step 4: Pouch Colour Check Readout (mean H/S per detected pouch class) -->
+                        <div class="pouch-color-check-row" id="pouchColorCheckRow">
+                            <span class="empty-state">Colour Check: awaiting green / orange / purple pouches...</span>
                         </div>
                     </section>
 
@@ -343,6 +378,6 @@
     </div>
 
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=2.4"></script>
+    <script src="/static/js/dashboard.js?v=2.5"></script>
 </body>
 </html>

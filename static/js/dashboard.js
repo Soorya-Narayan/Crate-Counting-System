@@ -69,6 +69,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (optionsVideoPreview && !optionsVideoPreview.getAttribute('src')) {
                 optionsVideoPreview.src = `/video_feed?preview=${Date.now()}`;
             }
+            fetchWbProfiles();
             fetchShiftHistory();
         } else if (optionsVideoPreview && optionsVideoPreview.getAttribute('src')) {
             optionsVideoPreview.removeAttribute('src');
@@ -106,9 +107,37 @@ document.addEventListener('DOMContentLoaded', () => {
     const greenGainVal = document.getElementById('greenGainVal');
     const blueGainRange = document.getElementById('blueGainRange');
     const blueGainVal = document.getElementById('blueGainVal');
-    const awbToggle = document.getElementById('awbToggle');
     const confRange = document.getElementById('confRange');
     const confVal = document.getElementById('confVal');
+
+    // Slider wrappers disabled in LOCKED / AUTO modes
+    const wbManualSliders = [
+        { input: tempRange, wrap: document.getElementById('wrapTempSlider') },
+        { input: tintRange, wrap: document.getElementById('wrapTintSlider') },
+        { input: redGainRange, wrap: document.getElementById('wrapRedSlider') },
+        { input: greenGainRange, wrap: document.getElementById('wrapGreenSlider') },
+        { input: blueGainRange, wrap: document.getElementById('wrapBlueSlider') },
+    ];
+
+    // White Balance Mode, Profile, Calibration & Drift Controls
+    const wbModeBadge = document.getElementById('wbModeBadge');
+    const wbEffectiveGains = document.getElementById('wbEffectiveGains');
+    const btnWbModeLocked = document.getElementById('btnWbModeLocked');
+    const btnWbModeManual = document.getElementById('btnWbModeManual');
+    const btnWbModeAuto = document.getElementById('btnWbModeAuto');
+    const wbProfileSelect = document.getElementById('wbProfileSelect');
+    const btnWbLockCurrent = document.getElementById('btnWbLockCurrent');
+    const btnWbDeleteProfile = document.getElementById('btnWbDeleteProfile');
+    const btnWbLegacyToggle = document.getElementById('btnWbLegacyToggle');
+    const optionsPreviewWrap = document.getElementById('optionsPreviewWrap');
+    const wbRoiOverlay = document.getElementById('wbRoiOverlay');
+    const wbDriftOverlay = document.getElementById('wbDriftOverlay');
+    const wbProfileNameInput = document.getElementById('wbProfileNameInput');
+    const btnWbCalibrate = document.getElementById('btnWbCalibrate');
+    const btnWbSetAutoRoi = document.getElementById('btnWbSetAutoRoi');
+    const btnWbDriftToggle = document.getElementById('btnWbDriftToggle');
+    const wbCalibResult = document.getElementById('wbCalibResult');
+    const pouchColorCheckRow = document.getElementById('pouchColorCheckRow');
 
     // Colour Presets
     const btnPresetDairy = document.getElementById('btnPresetDairy');
@@ -335,35 +364,42 @@ document.addEventListener('DOMContentLoaded', () => {
                 blueGainRange.value = lens.blue_gain;
                 blueGainVal.textContent = Number(lens.blue_gain).toFixed(2);
             }
-            if (awbToggle && lens.auto_wb !== undefined) {
-                autoWbState = Boolean(lens.auto_wb);
-                awbToggle.textContent = autoWbState ? 'Auto WB: ON' : 'Auto WB: OFF';
-                awbToggle.classList.toggle('active', autoWbState);
-                awbToggle.classList.toggle('inactive', !autoWbState);
-            }
         }
 
-        // 7. Live Detections Chips (Options tab)
+        // 6b. Sync White Balance Mode Badge, Effective Gains, Disabled Sliders & Drift Alert
+        if (data.wb) {
+            syncWbUI(data.wb);
+        }
+
+        // 7. Live Pouch Colour Check (mean Hue/Sat per detected pouch class)
         const objects = data.detected_objects || [];
         if (totalObjectsBadge) {
             totalObjectsBadge.textContent = `${objects.length} Object${objects.length === 1 ? '' : 's'}`;
         }
 
-        if (detectedChipsContainer) {
-            if (objects.length === 0) {
-                detectedChipsContainer.innerHTML = '<span class="empty-state">Awaiting crates or milk pouches on conveyor...</span>';
+        if (pouchColorCheckRow) {
+            const pcc = data.pouch_color_check || {};
+            const keys = Object.keys(pcc);
+            if (keys.length === 0) {
+                pouchColorCheckRow.innerHTML = '<span class="empty-state">Colour Check: awaiting green / orange / purple pouches...</span>';
             } else {
-                detectedChipsContainer.innerHTML = objects.map(item => {
-                    const colorStr = (item.color || 'UNKNOWN').toUpperCase();
-                    const hexColor = item.color_hex || COLOR_HEX_MAP[colorStr] || '#64748b';
-                    const isLight = ['WHITE', 'YELLOW', 'CYAN', 'PINK'].includes(colorStr);
-                    const textColor = isLight ? '#0f172a' : '#ffffff';
-
+                const labelMap = {
+                    pouch_green: { name: 'GREEN', hex: '#2ce6c8' },
+                    pouch_orange: { name: 'ORANGE', hex: '#fb923c' },
+                    pouch_purple: { name: 'PURPLE', hex: '#d946ef' },
+                };
+                pouchColorCheckRow.innerHTML = keys.map((k) => {
+                    const m = pcc[k];
+                    const meta = labelMap[k] || { name: k.toUpperCase(), hex: '#94a3b8' };
+                    const flagClass = m.all_in_band ? '' : ' out-of-band';
+                    const statusTxt = m.all_in_band ? 'OK' : 'CHECK HUE';
                     return `
-                        <div class="object-chip" style="border-left: 3px solid ${hexColor};">
-                            <span class="chip-obj-name">${item.object}</span>
-                            <span class="chip-color-tag" style="background: ${hexColor}; color: ${textColor};">${colorStr}</span>
-                            <span class="chip-conf">${item.confidence}%</span>
+                        <div class="color-check-pill${flagClass}" style="border-left: 3px solid ${meta.hex};">
+                            <strong>${meta.name}</strong>
+                            <span>x${m.count}</span>
+                            <span>${m.avg_conf}%</span>
+                            <span>H:${m.mean_h} S:${m.mean_s}</span>
+                            <span>${statusTxt}</span>
                         </div>
                     `;
                 }).join('');
@@ -468,17 +504,6 @@ document.addEventListener('DOMContentLoaded', () => {
     bindLensSlider(greenGainRange, greenGainVal, 'green_gain', fmtDec2);
     bindLensSlider(blueGainRange, blueGainVal, 'blue_gain', fmtDec2);
 
-    if (awbToggle) {
-        awbToggle.addEventListener('click', async () => {
-            autoWbState = !autoWbState;
-            awbToggle.textContent = autoWbState ? 'Auto WB: ON' : 'Auto WB: OFF';
-            awbToggle.classList.toggle('active', autoWbState);
-            awbToggle.classList.toggle('inactive', !autoWbState);
-            await updateLensSettings({ auto_wb: autoWbState });
-            fetchStatus();
-        });
-    }
-
     if (confRange && confVal) {
         confRange.addEventListener('input', (e) => {
             confVal.textContent = e.target.value;
@@ -493,33 +518,358 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    const COLOR_PRESETS = {
-        dairy: {
-            brightness: 5, contrast: 1.18, gamma: 0.85, saturation: 1.35,
-            temperature: 0, tint: 0, hue_shift: 0,
-            red_gain: 1.00, green_gain: 1.00, blue_gain: 1.00, auto_wb: true
-        },
-        neutral: {
-            brightness: 0, contrast: 1.00, gamma: 1.00, saturation: 1.00,
-            temperature: 0, tint: 0, hue_shift: 0,
-            red_gain: 1.00, green_gain: 1.00, blue_gain: 1.00, auto_wb: false
-        },
-        warm: {
-            brightness: 4, contrast: 1.12, gamma: 0.90, saturation: 1.25,
-            temperature: 18, tint: 2, hue_shift: 0,
-            red_gain: 1.08, green_gain: 1.00, blue_gain: 0.92, auto_wb: false
-        },
-        cool: {
-            brightness: 4, contrast: 1.15, gamma: 0.88, saturation: 1.20,
-            temperature: -18, tint: -2, hue_shift: 0,
-            red_gain: 0.92, green_gain: 1.00, blue_gain: 1.08, auto_wb: false
+    // =========================================================================
+    // WHITE BALANCE MODES, REFERENCE CALIBRATION, PROFILES & DRIFT MONITOR
+    // =========================================================================
+    let currentWbState = null;
+    let selectedCalibRoi = null; // normalized [x1, y1, x2, y2]
+
+    function getPreviewImageBox() {
+        if (!optionsPreviewWrap || !optionsVideoPreview) return null;
+        const wrapRect = optionsPreviewWrap.getBoundingClientRect();
+        const nw = optionsVideoPreview.naturalWidth || 1280;
+        const nh = optionsVideoPreview.naturalHeight || 960;
+        const scale = Math.min(wrapRect.width / nw, wrapRect.height / nh);
+        const dispW = nw * scale;
+        const dispH = nh * scale;
+        const offX = (wrapRect.width - dispW) / 2;
+        const offY = (wrapRect.height - dispH) / 2;
+        return { wrapRect, offX, offY, dispW, dispH };
+    }
+
+    function renderOverlayRect(overlayEl, roiNorm) {
+        if (!overlayEl) return;
+        if (!roiNorm || roiNorm.length !== 4) {
+            overlayEl.classList.add('hidden');
+            return;
         }
-    };
+        const box = getPreviewImageBox();
+        if (!box || box.dispW <= 0 || box.dispH <= 0) return;
+        const [x1, y1, x2, y2] = roiNorm;
+        overlayEl.style.left = `${box.offX + x1 * box.dispW}px`;
+        overlayEl.style.top = `${box.offY + y1 * box.dispH}px`;
+        overlayEl.style.width = `${Math.max(4, (x2 - x1) * box.dispW)}px`;
+        overlayEl.style.height = `${Math.max(4, (y2 - y1) * box.dispH)}px`;
+        overlayEl.classList.remove('hidden');
+    }
+
+    function showWbResult(msg, isError = false) {
+        if (!wbCalibResult) return;
+        wbCalibResult.textContent = msg;
+        wbCalibResult.classList.remove('hidden', 'is-error', 'is-ok');
+        wbCalibResult.classList.add(isError ? 'is-error' : 'is-ok');
+    }
+
+    function syncWbUI(wb) {
+        currentWbState = wb;
+        const mode = wb.mode || 'LOCKED';
+        const driftAlert = wb.drift_enabled && wb.drift_status && wb.drift_status.drifted;
+
+        if (wbModeBadge) {
+            let txt = wb.badge_text || 'WB: NOT CALIBRATED';
+            if (driftAlert) {
+                txt = `${txt} · DRIFT ${wb.drift_status.max_deviation_pct}%`;
+            }
+            wbModeBadge.textContent = txt;
+            wbModeBadge.className = `wb-badge wb-${driftAlert ? 'warn' : (wb.badge_level || 'uncalibrated')} font-mono`;
+        }
+
+        if (wbEffectiveGains && Array.isArray(wb.effective_gains)) {
+            const [r, g, b] = wb.effective_gains;
+            wbEffectiveGains.textContent = `Gains: ${Number(r).toFixed(2)} / ${Number(g).toFixed(2)} / ${Number(b).toFixed(2)}`;
+        }
+
+        if (btnWbModeLocked) btnWbModeLocked.classList.toggle('wb-mode-active', mode === 'LOCKED');
+        if (btnWbModeManual) btnWbModeManual.classList.toggle('wb-mode-active', mode === 'MANUAL');
+        if (btnWbModeAuto) btnWbModeAuto.classList.toggle('wb-mode-active', mode === 'AUTO');
+
+        // Amendment 5: disable Temperature/Tint/RGB sliders whenever mode is LOCKED (or AUTO)
+        const allowManualSliders = mode === 'MANUAL';
+        wbManualSliders.forEach(({ input, wrap }) => {
+            if (input) input.disabled = !allowManualSliders;
+            if (wrap) wrap.classList.toggle('slider-disabled', !allowManualSliders);
+        });
+
+        if (btnWbLegacyToggle) {
+            btnWbLegacyToggle.textContent = wb.legacy_pipeline ? 'Pipeline: Legacy' : 'Pipeline: Linear';
+        }
+
+        if (btnWbDriftToggle) {
+            const devTxt = driftAlert ? ` (${wb.drift_status.max_deviation_pct}%)` : '';
+            btnWbDriftToggle.textContent = wb.drift_enabled ? `Drift: ON${devTxt}` : 'Drift: OFF';
+        }
+
+        if (wbDriftOverlay) {
+            renderOverlayRect(wbDriftOverlay, wb.drift_enabled ? wb.drift_roi : null);
+        }
+
+        if (wbProfileSelect && !isInteracting) {
+            const targetId = wb.active_profile ? String(wb.active_profile.id) : '';
+            if (wbProfileSelect.value !== targetId && Array.from(wbProfileSelect.options).some(o => o.value === targetId)) {
+                wbProfileSelect.value = targetId;
+            }
+        }
+    }
+
+    async function fetchWbProfiles() {
+        try {
+            const res = await fetch('/api/wb/state');
+            if (!res.ok) return;
+            const d = await res.json();
+            populateWbProfiles(d.profiles || [], d.wb);
+            if (d.wb) syncWbUI(d.wb);
+        } catch (e) {
+            console.error('Error fetching WB profiles:', e);
+        }
+    }
+
+    function populateWbProfiles(profiles, wb) {
+        if (!wbProfileSelect) return;
+        const activeId = wb && wb.active_profile ? String(wb.active_profile.id) : '';
+        const opts = ['<option value="">Uncalibrated (Neutral 1,1,1)</option>'];
+        profiles.forEach((p) => {
+            const label = `${p.name} (${Number(p.r_gain).toFixed(2)}/${Number(p.b_gain).toFixed(2)} @ ${Math.round(p.exposure_ms)}ms)`;
+            opts.push(`<option value="${p.id}">${label}</option>`);
+        });
+        wbProfileSelect.innerHTML = opts.join('');
+        wbProfileSelect.value = activeId;
+    }
+
+    // Interactive click-and-drag ROI selection on #optionsPreviewWrap
+    if (optionsPreviewWrap) {
+        let dragStart = null;
+
+        const clientToNorm = (clientX, clientY) => {
+            const box = getPreviewImageBox();
+            if (!box || box.dispW <= 0 || box.dispH <= 0) return null;
+            const nx = Math.max(0, Math.min(1, (clientX - box.wrapRect.left - box.offX) / box.dispW));
+            const ny = Math.max(0, Math.min(1, (clientY - box.wrapRect.top - box.offY) / box.dispH));
+            return [nx, ny];
+        };
+
+        optionsPreviewWrap.addEventListener('mousedown', (e) => {
+            const pt = clientToNorm(e.clientX, e.clientY);
+            if (!pt) return;
+            dragStart = pt;
+            selectedCalibRoi = [pt[0], pt[1], pt[0], pt[1]];
+            renderOverlayRect(wbRoiOverlay, selectedCalibRoi);
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!dragStart) return;
+            const pt = clientToNorm(e.clientX, e.clientY);
+            if (!pt) return;
+            selectedCalibRoi = [
+                Math.min(dragStart[0], pt[0]),
+                Math.min(dragStart[1], pt[1]),
+                Math.max(dragStart[0], pt[0]),
+                Math.max(dragStart[1], pt[1]),
+            ];
+            renderOverlayRect(wbRoiOverlay, selectedCalibRoi);
+        });
+
+        window.addEventListener('mouseup', () => {
+            if (!dragStart) return;
+            const [x1, y1, x2, y2] = selectedCalibRoi || [0, 0, 0, 0];
+            // Single click -> place default 12% x 12% calibration patch centered on click
+            if ((x2 - x1) < 0.025 && (y2 - y1) < 0.025) {
+                const cx = (x1 + x2) / 2;
+                const cy = (y1 + y2) / 2;
+                selectedCalibRoi = [
+                    Math.max(0, cx - 0.06),
+                    Math.max(0, cy - 0.06),
+                    Math.min(1, cx + 0.06),
+                    Math.min(1, cy + 0.06),
+                ];
+                renderOverlayRect(wbRoiOverlay, selectedCalibRoi);
+            }
+            dragStart = null;
+        });
+
+        window.addEventListener('resize', () => {
+            if (selectedCalibRoi) renderOverlayRect(wbRoiOverlay, selectedCalibRoi);
+            if (currentWbState && currentWbState.drift_enabled) {
+                renderOverlayRect(wbDriftOverlay, currentWbState.drift_roi);
+            }
+        });
+    }
+
+    async function setWbMode(mode) {
+        try {
+            const res = await fetch('/api/wb/mode', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode })
+            });
+            const d = await res.json();
+            if (d.wb) syncWbUI(d.wb);
+            fetchStatus();
+        } catch (e) {
+            console.error('Error setting WB mode:', e);
+        }
+    }
+
+    if (btnWbModeLocked) btnWbModeLocked.addEventListener('click', () => setWbMode('LOCKED'));
+    if (btnWbModeManual) btnWbModeManual.addEventListener('click', () => setWbMode('MANUAL'));
+    if (btnWbModeAuto) btnWbModeAuto.addEventListener('click', () => setWbMode('AUTO'));
+
+    if (wbProfileSelect) {
+        wbProfileSelect.addEventListener('change', async (e) => {
+            const val = e.target.value;
+            const res = await fetch('/api/wb/select_profile', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ profile_id: val ? parseInt(val, 10) : null })
+            });
+            const d = await res.json();
+            if (d.wb) syncWbUI(d.wb);
+            fetchStatus();
+        });
+    }
+
+    if (btnWbCalibrate) {
+        btnWbCalibrate.addEventListener('click', async () => {
+            if (!selectedCalibRoi) {
+                showWbResult('Click or drag a rectangle over a grey card / white paper on the preview first.', true);
+                return;
+            }
+            const name = (wbProfileNameInput && wbProfileNameInput.value.trim()) || 'Line 1 - Dairy LED';
+            btnWbCalibrate.disabled = true;
+            btnWbCalibrate.textContent = 'Calibrating...';
+            showWbResult('Sampling 15 raw frames in linear RGB...', false);
+            try {
+                const res = await fetch('/api/wb/calibrate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ roi: selectedCalibRoi, frames: 15, name, save: true, lock: true })
+                });
+                const d = await res.json();
+                if (!res.ok || !d.ok) {
+                    showWbResult(d.error || 'Calibration failed.', true);
+                } else {
+                    const before = d.before_rgb.join(', ');
+                    const after = d.after_rgb.join(', ');
+                    showWbResult(
+                        `LOCKED "${name}" | Gains R:${d.r_gain.toFixed(2)} G:1.00 B:${d.b_gain.toFixed(2)} | ` +
+                        `Patch RGB (${before}) -> (${after}) | Err: ${d.residual_error_8bit}/255 (${d.residual_error_pct}%)`,
+                        false
+                    );
+                    if (d.profiles) populateWbProfiles(d.profiles, d.wb);
+                    if (d.wb) syncWbUI(d.wb);
+                    fetchStatus();
+                }
+            } catch (e) {
+                showWbResult(`Calibration request failed: ${e.message}`, true);
+            } finally {
+                btnWbCalibrate.disabled = false;
+                btnWbCalibrate.textContent = 'Calibrate WB';
+            }
+        });
+    }
+
+    if (btnWbLockCurrent) {
+        btnWbLockCurrent.addEventListener('click', async () => {
+            const name = (wbProfileNameInput && wbProfileNameInput.value.trim()) || 'Line 1 - Locked WB';
+            const res = await fetch('/api/wb/lock_current', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name })
+            });
+            const d = await res.json();
+            if (d.ok && d.profile) {
+                showWbResult(
+                    `Locked current gains as "${d.profile.name}" (R:${Number(d.profile.r_gain).toFixed(2)} G:1.00 B:${Number(d.profile.b_gain).toFixed(2)})`,
+                    false
+                );
+                if (d.profiles) populateWbProfiles(d.profiles, d.wb);
+                if (d.wb) syncWbUI(d.wb);
+                fetchStatus();
+            }
+        });
+    }
+
+    if (btnWbDeleteProfile) {
+        btnWbDeleteProfile.addEventListener('click', async () => {
+            if (!wbProfileSelect || !wbProfileSelect.value) return;
+            const pid = parseInt(wbProfileSelect.value, 10);
+            if (!confirm('Delete the selected saved WB calibration profile?')) return;
+            const res = await fetch(`/api/wb/profiles/${pid}`, { method: 'DELETE' });
+            const d = await res.json();
+            if (d.profiles) populateWbProfiles(d.profiles, d.wb);
+            if (d.wb) syncWbUI(d.wb);
+            fetchStatus();
+        });
+    }
+
+    if (btnWbLegacyToggle) {
+        btnWbLegacyToggle.addEventListener('click', async () => {
+            const nextLegacy = !(currentWbState && currentWbState.legacy_pipeline);
+            const res = await fetch('/api/wb/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ legacy_pipeline: nextLegacy })
+            });
+            const d = await res.json();
+            if (d.wb) syncWbUI(d.wb);
+            fetchStatus();
+        });
+    }
+
+    if (btnWbSetAutoRoi) {
+        btnWbSetAutoRoi.addEventListener('click', async () => {
+            const roiToSet = selectedCalibRoi || null;
+            const res = await fetch('/api/wb/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ auto_roi: roiToSet })
+            });
+            const d = await res.json();
+            if (d.wb) syncWbUI(d.wb);
+            showWbResult(
+                roiToSet ? 'Saved drawn rectangle as AUTO assist background-only belt ROI.' : 'Cleared AUTO assist belt ROI (using full frame).',
+                false
+            );
+        });
+    }
+
+    if (btnWbDriftToggle) {
+        btnWbDriftToggle.addEventListener('click', async () => {
+            const currentlyOn = Boolean(currentWbState && currentWbState.drift_enabled);
+            if (!currentlyOn) {
+                const roi = selectedCalibRoi || (currentWbState && currentWbState.drift_roi);
+                if (!roi) {
+                    showWbResult('Draw a rectangle over a fixed reference grey tile first to enable Drift Monitor.', true);
+                    return;
+                }
+                const res = await fetch('/api/wb/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ drift_enabled: true, drift_roi: roi })
+                });
+                const d = await res.json();
+                if (d.wb) syncWbUI(d.wb);
+                showWbResult('Reference-tile Drift Monitor enabled (warn-only in LOCKED mode; never auto-adjusts).', false);
+            } else {
+                const res = await fetch('/api/wb/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ drift_enabled: false })
+                });
+                const d = await res.json();
+                if (d.wb) syncWbUI(d.wb);
+                showWbResult('Reference-tile Drift Monitor disabled.', false);
+            }
+        });
+    }
 
     async function applyColorPreset(presetKey) {
-        const p = COLOR_PRESETS[presetKey];
-        if (!p) return;
-        await updateLensSettings(p);
+        const res = await fetch('/api/wb/preset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ preset: presetKey })
+        });
+        const d = await res.json();
+        if (d.wb) syncWbUI(d.wb);
         fetchStatus();
     }
 
@@ -530,6 +880,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnResetLens) {
         btnResetLens.addEventListener('click', async () => {
+            // Amendment 5: Reset exposure & tone sliders only — NEVER delete saved WB profiles!
             if (exposureRange && exposureVal) { exposureRange.value = 30; exposureVal.textContent = '30'; }
             if (confRange && confVal) { confRange.value = 38; confVal.textContent = '38'; }
 
@@ -538,7 +889,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ exposure_ms: 30.0 })
             });
-            await updateLensSettings(COLOR_PRESETS.dairy);
+            await updateLensSettings({
+                brightness: 5,
+                contrast: 1.18,
+                gamma: 0.85,
+                saturation: 1.35,
+                hue_shift: 0,
+                temperature: 0,
+                tint: 0,
+                red_gain: 1.0,
+                green_gain: 1.0,
+                blue_gain: 1.0
+            });
             await fetch('/api/set_confidence', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -547,6 +909,8 @@ document.addEventListener('DOMContentLoaded', () => {
             fetchStatus();
         });
     }
+
+    fetchWbProfiles();
 
     // Detection Toggles
     async function toggleDetection(target) {

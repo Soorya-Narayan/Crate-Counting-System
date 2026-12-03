@@ -40,12 +40,18 @@ for fmt in [PFNC_BAYER_RG8, PFNC_BAYER_GB8, PFNC_BAYER_GR8, PFNC_BAYER_BG8]:
     gvsp.PIXEL_BPP[fmt] = 1
     gvsp.PIXEL_DTYPE[fmt] = np.uint8
 
-# Standard Baumer registers
+# Standard Baumer registers (verified from Baumer_VCXG-32C.xml)
 REG_ACQ_START_STOP = 0x82000004   # 0 = Start, 1 = Stop
 REG_ACQ_MODE = 0x82000038         # 0 = Continuous, 1 = SingleFrame
 REG_PAYLOAD_SIZE = 0x88010100     # 3145728 bytes
 REG_PIXEL_FORMAT = 0x8200002C     # 0x01080009 (BayerRG8)
 REG_EXPOSURE_TIME = 0x82000008    # In microseconds (us)
+REG_BALANCE_WHITE_AUTO = 0x88000100  # 0 = Off, 1 = Once, 2 = Continuous
+REG_GAIN_RED = 0x82028004         # 4.12 fixed-point (gain * 4096, min 1.0)
+REG_GAIN_GREEN_RED = 0x82028008
+REG_GAIN_GREEN_BLUE = 0x8202800C
+REG_GAIN_BLUE = 0x82028010
+GAIN_FIXED_SCALE = 4096           # 2**12 per Baumer_VCXG-32C.xml convGain
 
 
 def ip_to_uint32(ip_str: str) -> int:
@@ -113,17 +119,53 @@ class BaumerCamera:
             self.client.connect()
             print("✓ Connected. Acquired CCP control.")
 
-            # Read current settings & enable Auto White Balance
+            # Read current exposure & lock hardware AWB OFF with unity (1.0) channel gains
+            # (Phase 1: all calibrated WB gains run in deterministic linear-light software LUT)
             try:
                 self.current_exposure_us = self.client.read_reg(REG_EXPOSURE_TIME)
                 if self.current_exposure_us < 10000:
                     self.set_exposure_time(25000)
-                # Enable Continuous Auto White Balance (0x88000100 = 2)
-                self.client.write_reg(0x88000100, 2)
-                print("✓ Hardware Continuous Auto White Balance active.")
+                self.set_balance_white_auto(0)
+                self.set_channel_gains(1.0, 1.0, 1.0)
+                print("✓ Hardware BalanceWhiteAuto LOCKED OFF; channel gains fixed at unity (1.0).")
             except Exception as e:
-                print(f"Note setting WB: {e}")
+                print(f"Note locking hardware WB: {e}")
             return True
+
+    def set_balance_white_auto(self, mode: int = 0):
+        """Set Baumer hardware BalanceWhiteAuto: 0=Off, 1=Once, 2=Continuous."""
+        with self._lock:
+            if self.client:
+                mode_val = max(0, min(2, int(mode)))
+                self.client.write_reg(REG_BALANCE_WHITE_AUTO, mode_val)
+
+    def set_channel_gains(self, r_gain: float = 1.0, g_gain: float = 1.0, b_gain: float = 1.0):
+        """
+        Write Baumer per-channel digital gains (4.12 fixed-point, min 1.0).
+        Phase 1 keeps these fixed at (1.0, 1.0, 1.0) with BalanceWhiteAuto=Off.
+        """
+        with self._lock:
+            if self.client:
+                r_raw = max(GAIN_FIXED_SCALE, int(round(max(1.0, float(r_gain)) * GAIN_FIXED_SCALE)))
+                g_raw = max(GAIN_FIXED_SCALE, int(round(max(1.0, float(g_gain)) * GAIN_FIXED_SCALE)))
+                b_raw = max(GAIN_FIXED_SCALE, int(round(max(1.0, float(b_gain)) * GAIN_FIXED_SCALE)))
+                self.client.write_reg(REG_GAIN_RED, r_raw)
+                self.client.write_reg(REG_GAIN_GREEN_RED, g_raw)
+                self.client.write_reg(REG_GAIN_GREEN_BLUE, g_raw)
+                self.client.write_reg(REG_GAIN_BLUE, b_raw)
+
+    def read_channel_gains(self):
+        """Read back current Baumer hardware digital gains (R, Gr, Gb, B) as floats."""
+        with self._lock:
+            if not self.client:
+                return None
+            return {
+                "r": round((self.client.read_reg(REG_GAIN_RED) & 0xFFFF) / GAIN_FIXED_SCALE, 4),
+                "gr": round((self.client.read_reg(REG_GAIN_GREEN_RED) & 0xFFFF) / GAIN_FIXED_SCALE, 4),
+                "gb": round((self.client.read_reg(REG_GAIN_GREEN_BLUE) & 0xFFFF) / GAIN_FIXED_SCALE, 4),
+                "b": round((self.client.read_reg(REG_GAIN_BLUE) & 0xFFFF) / GAIN_FIXED_SCALE, 4),
+                "awb_mode": self.client.read_reg(REG_BALANCE_WHITE_AUTO) & 0x3,
+            }
 
     def set_exposure_time(self, exposure_us: int):
         """Set exposure time in microseconds (e.g. 20000 = 20ms)."""

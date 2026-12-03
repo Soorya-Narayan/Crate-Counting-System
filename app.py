@@ -22,6 +22,19 @@ from ultralytics import YOLO
 from baumer_camera import BaumerCamera
 from shift_logger import ShiftLogger
 from hailo_detector import HailoYOLODetector, is_hailo_available
+from white_balance import (
+    BUILTIN_PROFILES,
+    ColorPipelineLUT,
+    WhiteBalanceStore,
+    analyze_pouch_hsv,
+    apply_temp_tint_to_gains,
+    compute_wb_gains_from_patches,
+    estimate_shades_of_grey,
+    extract_patch,
+    measure_tile_drift,
+    normalize_gains,
+    smooth_gains_ema,
+)
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -32,9 +45,22 @@ app = Flask(__name__)
 # ==============================================================================
 # GLOBAL CONFIGURATION & TUNING PARAMETERS
 # ==============================================================================
-# Power-Cut Safe SQLite Shift Logger (WAL mode)
-shift_logger = ShiftLogger(os.environ.get("SHIFT_DB_PATH", "data/milma_shifts.db"))
+# Power-Cut Safe SQLite Shift Logger (WAL mode) & Independent White Balance Store
+SHIFT_DB_PATH = os.environ.get("SHIFT_DB_PATH", "data/milma_shifts.db")
+shift_logger = ShiftLogger(SHIFT_DB_PATH)
 _restored_shift = shift_logger.get_active_shift()
+
+wb_store = WhiteBalanceStore(SHIFT_DB_PATH)
+color_pipeline_lut = ColorPipelineLUT()
+wb_lock = threading.Lock()
+wb_state = wb_store.get_state()
+wb_auto_gains: Tuple[float, float, float] = (1.0, 1.0, 1.0)
+wb_drift_status: Dict[str, Any] = {"valid": False, "drifted": False}
+wb_last_drift_check = 0.0
+
+# Thread-safe multi-frame pre-WB patch collector for Reference Calibration
+_calib_lock = threading.Lock()
+_calib_job: Optional[Dict[str, Any]] = None
 
 # YOLO Model (auto-selects fastest available runtime:
 #   1. MODEL_PATH env var
@@ -264,66 +290,157 @@ frame_cond = threading.Condition()
 latest_frame_id = 0
 
 # ==============================================================================
-# LENS ISP COLOR ENHANCEMENT ENGINE
+# WHITE BALANCE & LINEAR-LIGHT LENS ISP ENGINE
 # ==============================================================================
-def enhance_lens_frame(frame: np.ndarray) -> np.ndarray:
+def _resolve_wb_gains_locked() -> Tuple[float, float, float]:
+    """Resolve effective normalised (R, 1.0, B) WB gains for active mode (caller holds wb_lock)."""
+    mode = wb_state.get("mode", "LOCKED")
+    if mode == "LOCKED":
+        prof = wb_state.get("active_profile")
+        if prof:
+            return normalize_gains(prof["r_gain"], prof.get("g_gain", 1.0), prof["b_gain"])
+        return (1.0, 1.0, 1.0)
+    if mode == "AUTO":
+        return normalize_gains(*wb_auto_gains)
+    # MANUAL mode: user RGB gains + Temperature/Tint offsets, normalised G=1.0
+    return apply_temp_tint_to_gains(
+        lens_settings.get("red_gain", 1.0),
+        lens_settings.get("green_gain", 1.0),
+        lens_settings.get("blue_gain", 1.0),
+        lens_settings.get("temperature", 0.0),
+        lens_settings.get("tint", 0.0),
+    )
+
+
+def _get_wb_badge_summary() -> Dict[str, Any]:
+    with wb_lock:
+        mode = wb_state.get("mode", "LOCKED")
+        prof = wb_state.get("active_profile")
+        gains = _resolve_wb_gains_locked()
+        drift = dict(wb_drift_status)
+        legacy = bool(wb_state.get("legacy_pipeline", False))
+        auto_roi = wb_state.get("auto_roi")
+        drift_enabled = bool(wb_state.get("drift_enabled", False))
+        drift_roi = wb_state.get("drift_roi")
+        drift_thresh = float(wb_state.get("drift_threshold_pct", 8.0))
+        auto_g = list(wb_auto_gains)
+
+    if mode == "LOCKED":
+        if prof:
+            badge_text = f"WB: LOCKED · {prof['name']}"
+            badge_level = "warn" if (drift_enabled and drift.get("drifted")) else "ok"
+            calibrated = True
+        else:
+            badge_text = "WB: NOT CALIBRATED"
+            badge_level = "uncalibrated"
+            calibrated = False
+    elif mode == "MANUAL":
+        badge_text = "WB: MANUAL"
+        badge_level = "manual"
+        calibrated = prof is not None
+    else:
+        badge_text = "WB: AUTO (ASSIST)"
+        badge_level = "auto"
+        calibrated = prof is not None
+
+    return {
+        "mode": mode,
+        "calibrated": calibrated,
+        "badge_text": badge_text,
+        "badge_level": badge_level,
+        "active_profile": prof,
+        "effective_gains": [gains[0], gains[1], gains[2]],
+        "auto_gains": [round(auto_g[0], 4), 1.0, round(auto_g[2], 4)],
+        "legacy_pipeline": legacy,
+        "auto_roi": auto_roi,
+        "drift_enabled": drift_enabled,
+        "drift_roi": drift_roi,
+        "drift_threshold_pct": drift_thresh,
+        "drift_status": drift,
+    }
+
+
+def _feed_pre_wb_frame(raw_bgr: np.ndarray, is_linear_input: bool) -> None:
     """
-    Fast SIMD-vectorized ISP: transforms linear raw sensor output into a vibrant,
-    color-accurate image (Auto White Balance, Gamma, Brightness/Contrast, Saturation).
+    Hook called on every raw pre-WB frame (after resize & orientation, before enhance_lens_frame):
+      1. Feeds active multi-frame calibration job (guarantees unity-gain sampling, zero compounding).
+      2. Updates AUTO mode Shades-of-Grey (p=6) + EMA (alpha=0.05) gains.
+      3. Periodically checks fixed reference tile drift in LOCKED mode (warn-only, every 5s).
+    """
+    global wb_auto_gains, wb_drift_status, wb_last_drift_check
+
+    # 1. Calibration collector
+    with _calib_lock:
+        job = _calib_job
+        if job is not None and not job["event"].is_set():
+            patch = extract_patch(raw_bgr, job["roi"]).copy()
+            job["patches"].append(patch)
+            job["is_linear_input"] = is_linear_input
+            if len(job["patches"]) >= job["target_frames"]:
+                job["event"].set()
+
+    # 2. AUTO mode (assist only): Shades-of-Grey p=6 with EMA smoothing
+    with wb_lock:
+        mode = wb_state.get("mode", "LOCKED")
+        auto_roi = wb_state.get("auto_roi")
+        drift_enabled = bool(wb_state.get("drift_enabled", False))
+        drift_roi = wb_state.get("drift_roi")
+        drift_thresh = float(wb_state.get("drift_threshold_pct", 8.0))
+        prof = wb_state.get("active_profile")
+        locked_gains = _resolve_wb_gains_locked()
+
+    if mode == "AUTO":
+        est = estimate_shades_of_grey(raw_bgr, is_linear_input=is_linear_input, p=6, roi_norm=auto_roi)
+        if est is not None:
+            with wb_lock:
+                wb_auto_gains = smooth_gains_ema(wb_auto_gains, est, alpha=0.05)
+
+    # 3. Reference-tile drift monitoring in LOCKED mode (warn-only, never adjusts gains)
+    if mode == "LOCKED" and drift_enabled and drift_roi:
+        now_m = time.monotonic()
+        if now_m - wb_last_drift_check >= 5.0:
+            wb_last_drift_check = now_m
+            ref_lin = prof.get("ref_linear_rgb") if prof else None
+            drift_res = measure_tile_drift(
+                raw_bgr,
+                tile_roi_norm=drift_roi,
+                ref_linear_rgb=ref_lin,
+                r_gain=locked_gains[0],
+                g_gain=locked_gains[1],
+                b_gain=locked_gains[2],
+                is_linear_input=is_linear_input,
+                warn_threshold_pct=drift_thresh,
+            )
+            with wb_lock:
+                wb_drift_status = drift_res
+
+
+def enhance_lens_frame(frame: np.ndarray, is_linear_input: bool = True) -> np.ndarray:
+    """
+    Fast SIMD-vectorized linear-light ISP (~0.3ms on 1280x960 via cached 256x3 uint8 LUT):
+      Order: WB gains (normalised G=1.0, linear light) -> gamma -> contrast -> brightness -> sat/hue.
+    Preserves exact output tone/brightness at neutral (1,1,1); supports legacy_pipeline fallback flag.
     """
     if frame is None or frame.size == 0:
         return frame
 
-    # 1. White Balance (Gray World Color Constancy via fast C++ cv2.mean)
-    scale_b, scale_g, scale_r = 1.0, 1.0, 1.0
-    if lens_settings.get("auto_wb", True):
-        m_b, m_g, m_r, _ = cv2.mean(frame)
-        m_gray = (m_b + m_g + m_r) / 3.0
-        scale_b = float(np.clip(m_gray / (m_b + 1e-5), 0.75, 1.40))
-        scale_g = float(np.clip(m_gray / (m_g + 1e-5), 0.75, 1.40))
-        scale_r = float(np.clip(m_gray / (m_r + 1e-5), 0.75, 1.40))
+    with wb_lock:
+        r_g, g_g, b_g = _resolve_wb_gains_locked()
+        legacy = bool(wb_state.get("legacy_pipeline", False))
 
-    # Manual RGB Channel Gains + Temperature (Warm/Cool) + Tint (Green/Magenta)
-    # Folded directly into the single 3-channel uint8 LUT -> 0.00ms extra CPU overhead!
-    red_gain = max(0.5, min(2.0, float(lens_settings.get("red_gain", 1.0))))
-    green_gain = max(0.5, min(2.0, float(lens_settings.get("green_gain", 1.0))))
-    blue_gain = max(0.5, min(2.0, float(lens_settings.get("blue_gain", 1.0))))
-    temp_k = max(-50.0, min(50.0, float(lens_settings.get("temperature", 0.0)))) / 100.0
-    tint_k = max(-50.0, min(50.0, float(lens_settings.get("tint", 0.0)))) / 100.0
-
-    scale_r *= red_gain * (1.0 + temp_k * 0.60) * (1.0 + tint_k * 0.25)
-    scale_g *= green_gain * (1.0 - tint_k * 0.50)
-    scale_b *= blue_gain * (1.0 - temp_k * 0.60) * (1.0 + tint_k * 0.25)
-
-    # 2. Vectorized 3-channel uint8 LUT (Gamma + Contrast + Brightness + WB + RGB/Temp/Tint)
-    gamma = max(0.4, min(2.0, float(lens_settings.get("gamma", 0.85))))
-    inv_gamma = 1.0 / gamma
-    contrast = max(0.5, min(2.0, float(lens_settings.get("contrast", 1.18))))
-    brightness = float(lens_settings.get("brightness", 5))
-
-    x = np.arange(256, dtype=np.float32)
-    base = (((x / 255.0) ** inv_gamma) * 255.0 - 128.0) * contrast + 128.0 + brightness
-    lut = np.empty((1, 256, 3), dtype=np.uint8)
-    lut[0, :, 0] = np.clip(base * scale_b, 0, 255).astype(np.uint8)
-    lut[0, :, 1] = np.clip(base * scale_g, 0, 255).astype(np.uint8)
-    lut[0, :, 2] = np.clip(base * scale_r, 0, 255).astype(np.uint8)
-    enhanced = cv2.LUT(frame, lut)
-
-    # 3. Fast uint8 LUT Saturation & Hue Shift in HSV space (no float32 image copy)
-    sat_scale = max(0.0, min(2.5, float(lens_settings.get("saturation", 1.35))))
-    hue_deg = max(-30.0, min(30.0, float(lens_settings.get("hue_shift", 0.0))))
-    hue_cv = int(round(hue_deg / 2.0))  # OpenCV Hue range is 0..179 (2 deg per unit)
-    if abs(sat_scale - 1.0) > 0.05 or hue_cv != 0:
-        hsv = cv2.cvtColor(enhanced, cv2.COLOR_BGR2HSV)
-        if abs(sat_scale - 1.0) > 0.05:
-            sat_lut = np.clip(x * sat_scale, 0, 255).astype(np.uint8)
-            hsv[:, :, 1] = cv2.LUT(hsv[:, :, 1], sat_lut)
-        if hue_cv != 0:
-            h_lut = np.array([(i + hue_cv) % 180 for i in range(256)], dtype=np.uint8)
-            hsv[:, :, 0] = cv2.LUT(hsv[:, :, 0], h_lut)
-        enhanced = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
-
-    return enhanced
+    return color_pipeline_lut.apply(
+        frame,
+        r_gain=r_g,
+        g_gain=g_g,
+        b_gain=b_g,
+        gamma=float(lens_settings.get("gamma", 0.85)),
+        contrast=float(lens_settings.get("contrast", 1.18)),
+        brightness=float(lens_settings.get("brightness", 5.0)),
+        saturation=float(lens_settings.get("saturation", 1.35)),
+        hue_shift=float(lens_settings.get("hue_shift", 0.0)),
+        is_linear_input=is_linear_input,
+        legacy_pipeline=legacy,
+    )
 
 
 # ==============================================================================
@@ -676,6 +793,7 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
 
     detected_items = []
     color_dist: Dict[str, int] = {}
+    pouch_hsv_groups: Dict[str, List[Dict[str, Any]]] = {}
 
     CUSTOM_CLASSES = {
         "crate": {"bgr": BGR_GOOSE_AZURE, "hex": "#18a8ff", "color": "BLUE"},
@@ -700,6 +818,17 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
             crop = frame[y1:y2, x1:x2]
             color_name, bgr_color, hex_color = classify_roi_color(crop)
 
+        hsv_info = None
+        if "pouch" in obj_name:
+            hsv_info = analyze_pouch_hsv(frame[y1:y2, x1:x2], obj_name)
+            pouch_hsv_groups.setdefault(obj_name, []).append({
+                "mean_h": hsv_info["mean_h"],
+                "mean_s": hsv_info["mean_s"],
+                "mean_v": hsv_info["mean_v"],
+                "in_band": hsv_info["in_band"],
+                "conf": round(conf * 100.0, 1),
+            })
+
         color_dist[color_name] = color_dist.get(color_name, 0) + 1
 
         detected_items.append({
@@ -709,7 +838,8 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
             "bgr": bgr_color,
             "confidence": round(conf * 100.0, 1),
             "track_id": tid,
-            "bbox": [x1, y1, x2, y2]
+            "bbox": [x1, y1, x2, y2],
+            "hsv_check": hsv_info,
         })
 
         # Industrial machined bounding box (thin outline + bold corner ticks)
@@ -744,6 +874,21 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     cv2.putText(annotated, tally_str, (w - tw - 14, int(hud_h * 0.68)),
                 hud_font, hud_scale * 0.85, (235, 242, 250), 1, cv2.LINE_AA)
 
+    pouch_color_check: Dict[str, Any] = {}
+    for cls_key, entries in pouch_hsv_groups.items():
+        avg_h = round(sum(e["mean_h"] for e in entries) / len(entries), 1)
+        avg_s = round(sum(e["mean_s"] for e in entries) / len(entries), 1)
+        avg_conf = round(sum(e["conf"] for e in entries) / len(entries), 1)
+        out_of_band = sum(1 for e in entries if not e["in_band"])
+        pouch_color_check[cls_key] = {
+            "count": len(entries),
+            "mean_h": avg_h,
+            "mean_s": avg_s,
+            "avg_conf": avg_conf,
+            "all_in_band": out_of_band == 0,
+            "out_of_band_count": out_of_band,
+        }
+
     telemetry = {
         "detected_objects": [
             {
@@ -752,10 +897,12 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                 "color_hex": it["color_hex"],
                 "confidence": it["confidence"],
                 "track_id": it.get("track_id"),
-                "bbox": it["bbox"]
+                "bbox": it["bbox"],
+                "hsv_check": it.get("hsv_check"),
             }
             for it in detected_items
         ],
+        "pouch_color_check": pouch_color_check,
         "color_distribution": color_dist,
         "total_detections": len(detected_items),
         "detect_pouches": detect_pouches,
@@ -884,7 +1031,8 @@ def video_capture_worker():
                             raw_frame, (1280, int(rh * (1280.0 / rw))), interpolation=cv2.INTER_LINEAR
                         )
                     raw_frame = apply_frame_orientation(raw_frame, camera_rotation)
-                    frame = enhance_lens_frame(raw_frame)
+                    _feed_pre_wb_frame(raw_frame, is_linear_input=True)
+                    frame = enhance_lens_frame(raw_frame, is_linear_input=True)
                 else:
                     baumer_empty_streak += 1
                     if baumer_empty_streak >= 10:
@@ -928,7 +1076,8 @@ def video_capture_worker():
 
             ret, raw_frame = webcam_cap.read()
             if ret and raw_frame is not None:
-                frame = enhance_lens_frame(raw_frame)
+                _feed_pre_wb_frame(raw_frame, is_linear_input=False)
+                frame = enhance_lens_frame(raw_frame, is_linear_input=False)
             else:
                 time.sleep(0.02)
 
@@ -967,7 +1116,8 @@ def video_capture_worker():
                 img_path = video_capture_worker.test_images[video_capture_worker.img_idx]
                 loaded_frame = cv2.imread(img_path)
                 if loaded_frame is not None:
-                    frame = loaded_frame
+                    _feed_pre_wb_frame(loaded_frame, is_linear_input=False)
+                    frame = enhance_lens_frame(loaded_frame, is_linear_input=False)
                 else:
                     frame = np.full((720, 1280, 3), (25, 28, 34), dtype=np.uint8)
                 time.sleep(0.04)
@@ -1031,6 +1181,8 @@ def video_capture_worker():
                         "exposure_ms": baumer_exposure_ms,
                         "camera_rotation": camera_rotation,
                         "lens_settings": dict(lens_settings),
+                        "wb": _get_wb_badge_summary(),
+                        "pouch_color_check": telemetry.get("pouch_color_check", {}),
                         "detected_objects": telemetry["detected_objects"],
                         "color_distribution": telemetry["color_distribution"],
                         "total_detections": telemetry["total_detections"],
@@ -1190,16 +1342,16 @@ def set_confidence():
 
 @app.route('/api/set_lens', methods=['POST'])
 def set_lens():
-    """Adjusts & persists real-time lens ISP and colour correction settings."""
+    """Adjusts & persists real-time lens ISP and manual colour correction settings."""
     data = request.json or {}
     bounds = {
         "brightness": (-50.0, 50.0),
         "contrast": (0.5, 2.0),
         "saturation": (0.0, 2.5),
         "gamma": (0.4, 2.0),
-        "red_gain": (0.5, 2.0),
-        "green_gain": (0.5, 2.0),
-        "blue_gain": (0.5, 2.0),
+        "red_gain": (0.5, 2.5),
+        "green_gain": (0.5, 2.5),
+        "blue_gain": (0.5, 2.5),
         "temperature": (-50.0, 50.0),
         "tint": (-50.0, 50.0),
         "hue_shift": (-30.0, 30.0),
@@ -1211,7 +1363,223 @@ def set_lens():
         lens_settings["auto_wb"] = bool(data["auto_wb"])
 
     _write_camera_config({"lens_settings": dict(lens_settings)})
-    return jsonify({"lens_settings": lens_settings})
+    return jsonify({"lens_settings": lens_settings, "wb": _get_wb_badge_summary()})
+
+
+# ==============================================================================
+# CALIBRATE-AND-LOCK WHITE BALANCE ROUTES (SQLite WAL, Isolated from Shift Logs)
+# ==============================================================================
+@app.route('/api/wb/state')
+def api_wb_state():
+    """Returns full WB mode, active calibration profile, saved SQLite profiles, and drift status."""
+    return jsonify({
+        "wb": _get_wb_badge_summary(),
+        "profiles": wb_store.list_profiles(),
+        "builtin_presets": list(BUILTIN_PROFILES.keys()),
+    })
+
+
+@app.route('/api/wb/mode', methods=['POST'])
+def api_wb_mode():
+    """Switch WB mode between LOCKED (production), MANUAL, and AUTO (assist only)."""
+    global wb_state, wb_auto_gains
+    data = request.json or {}
+    mode = str(data.get("mode", "LOCKED")).upper()
+    if mode not in ("LOCKED", "MANUAL", "AUTO"):
+        return jsonify({"ok": False, "error": f"Unsupported WB mode: {mode}"}), 400
+
+    profile_id = data.get("profile_id", ...)
+    with wb_lock:
+        if mode == "AUTO":
+            # Seed EMA from current effective gains for smooth transition
+            wb_auto_gains = _resolve_wb_gains_locked()
+        wb_state = wb_store.update_state(mode=mode, active_profile_id=profile_id)
+
+    return jsonify({"ok": True, "wb": _get_wb_badge_summary(), "profiles": wb_store.list_profiles()})
+
+
+@app.route('/api/wb/calibrate', methods=['POST'])
+def api_wb_calibrate():
+    """
+    Reference patch calibration over N raw pre-WB frames (default 15):
+      - Raw 8-bit clip (>= 250) and dark (< 20) thresholds applied BEFORE linearisation.
+      - Rejects if > 5% clipped (advises lowering exposure).
+      - Computes linear RGB gains normalised to G=1.0, clamped [0.5, 2.5].
+      - Saves named profile in SQLite WAL and locks active WB when requested.
+    """
+    global _calib_job, wb_state
+    data = request.json or {}
+    roi = data.get("roi")
+    if not isinstance(roi, list) or len(roi) != 4:
+        return jsonify({"ok": False, "error": "Select a calibration rectangle on the live preview first."}), 400
+
+    n_frames = max(1, min(30, int(data.get("frames", 15))))
+    profile_name = str(data.get("name", "")).strip() or f"Line 1 – Dairy LED"
+    save_profile = bool(data.get("save", True))
+    lock_after = bool(data.get("lock", True))
+
+    ev = threading.Event()
+    job = {"roi": [float(v) for v in roi], "target_frames": n_frames, "patches": [], "event": ev, "is_linear_input": True}
+    with _calib_lock:
+        _calib_job = job
+
+    ev.wait(timeout=3.5)
+
+    with _calib_lock:
+        patches = list(job["patches"])
+        is_linear = bool(job["is_linear_input"])
+        _calib_job = None
+
+    if not patches:
+        return jsonify({"ok": False, "error": "No live camera frames received. Confirm the camera is streaming."}), 503
+
+    # Pre-WB raw frames were sampled at unity hardware gains (1,1,1), so no double-compounding.
+    result = compute_wb_gains_from_patches(
+        patches,
+        is_linear_input=is_linear,
+        current_gains=(1.0, 1.0, 1.0),
+    )
+    if not result.get("ok"):
+        return jsonify(result), 400
+
+    saved_profile = None
+    if save_profile:
+        saved_profile = wb_store.save_profile(
+            name=profile_name,
+            r_gain=result["r_gain"],
+            g_gain=result["g_gain"],
+            b_gain=result["b_gain"],
+            exposure_ms=baumer_exposure_ms,
+            patch_roi=roi,
+            before_rgb=result["before_rgb"],
+            after_rgb=result["after_rgb"],
+            ref_linear_rgb=result["ref_linear_rgb"],
+            residual_error_8bit=result["residual_error_8bit"],
+            source="calibrated",
+        )
+        if lock_after and saved_profile:
+            with wb_lock:
+                wb_state = wb_store.update_state(mode="LOCKED", active_profile_id=saved_profile["id"])
+
+    result["profile"] = saved_profile
+    result["wb"] = _get_wb_badge_summary()
+    result["profiles"] = wb_store.list_profiles()
+    return jsonify(result)
+
+
+@app.route('/api/wb/lock_current', methods=['POST'])
+def api_wb_lock_current():
+    """Freezes the current AUTO (or MANUAL) WB gains into a saved LOCKED SQLite profile."""
+    global wb_state
+    data = request.json or {}
+    profile_name = str(data.get("name", "")).strip() or f"Locked Auto – {time.strftime('%H:%M')}"
+
+    with wb_lock:
+        mode = wb_state.get("mode", "LOCKED")
+        r_g, g_g, b_g = _resolve_wb_gains_locked()
+
+    saved = wb_store.save_profile(
+        name=profile_name,
+        r_gain=r_g,
+        g_gain=g_g,
+        b_gain=b_g,
+        exposure_ms=baumer_exposure_ms,
+        source=f"locked_from_{mode.lower()}",
+    )
+    with wb_lock:
+        wb_state = wb_store.update_state(mode="LOCKED", active_profile_id=saved["id"])
+
+    return jsonify({
+        "ok": True,
+        "profile": saved,
+        "wb": _get_wb_badge_summary(),
+        "profiles": wb_store.list_profiles(),
+    })
+
+
+@app.route('/api/wb/select_profile', methods=['POST'])
+def api_wb_select_profile():
+    """Selects a saved SQLite calibration profile and locks WB to it."""
+    global wb_state
+    data = request.json or {}
+    pid = data.get("profile_id")
+    if pid in (None, "", "none"):
+        with wb_lock:
+            wb_state = wb_store.update_state(mode="LOCKED", active_profile_id=None)
+        return jsonify({"ok": True, "wb": _get_wb_badge_summary(), "profiles": wb_store.list_profiles()})
+
+    prof = wb_store.get_profile(int(pid))
+    if not prof:
+        return jsonify({"ok": False, "error": "WB profile not found."}), 404
+
+    with wb_lock:
+        wb_state = wb_store.update_state(mode="LOCKED", active_profile_id=prof["id"])
+
+    return jsonify({"ok": True, "profile": prof, "wb": _get_wb_badge_summary(), "profiles": wb_store.list_profiles()})
+
+
+@app.route('/api/wb/profiles/<int:profile_id>', methods=['DELETE'])
+def api_wb_delete_profile(profile_id: int):
+    """Deletes a specific saved WB profile (never called by Reset Defaults or Reset All Data)."""
+    global wb_state
+    deleted = wb_store.delete_profile(profile_id)
+    with wb_lock:
+        wb_state = wb_store.get_state()
+    return jsonify({"ok": deleted, "wb": _get_wb_badge_summary(), "profiles": wb_store.list_profiles()})
+
+
+@app.route('/api/wb/preset', methods=['POST'])
+def api_wb_preset():
+    """Applies a built-in preset re-expressed as a gain + tone profile (without deleting saved profiles)."""
+    global wb_state
+    data = request.json or {}
+    key = str(data.get("preset", "dairy")).lower()
+    preset = BUILTIN_PROFILES.get(key)
+    if not preset:
+        return jsonify({"ok": False, "error": f"Unknown preset: {key}"}), 400
+
+    for k in ("brightness", "contrast", "gamma", "saturation", "hue_shift", "temperature", "tint"):
+        if k in preset:
+            lens_settings[k] = float(preset[k])
+    lens_settings["red_gain"] = float(preset["r_gain"])
+    lens_settings["green_gain"] = float(preset["g_gain"])
+    lens_settings["blue_gain"] = float(preset["b_gain"])
+    _write_camera_config({"lens_settings": dict(lens_settings)})
+
+    # If preset has non-unity gains (Warm/Cool), switch to MANUAL so the preset's gains take effect;
+    # Dairy LED / Neutral preserve LOCKED mode if user already has a saved calibration profile.
+    if abs(preset["r_gain"] - 1.0) > 1e-3 or abs(preset["b_gain"] - 1.0) > 1e-3:
+        with wb_lock:
+            wb_state = wb_store.update_state(mode="MANUAL")
+
+    return jsonify({"ok": True, "lens_settings": lens_settings, "wb": _get_wb_badge_summary()})
+
+
+@app.route('/api/wb/config', methods=['POST'])
+def api_wb_config():
+    """Updates legacy_pipeline fallback flag, AUTO background-only ROI, and drift monitoring tile."""
+    global wb_state, wb_drift_status, wb_last_drift_check
+    data = request.json or {}
+    kwargs: Dict[str, Any] = {}
+    if "legacy_pipeline" in data:
+        kwargs["legacy_pipeline"] = bool(data["legacy_pipeline"])
+    if "auto_roi" in data:
+        kwargs["auto_roi"] = data["auto_roi"]
+    if "drift_enabled" in data:
+        kwargs["drift_enabled"] = bool(data["drift_enabled"])
+    if "drift_roi" in data:
+        kwargs["drift_roi"] = data["drift_roi"]
+    if "drift_threshold_pct" in data:
+        kwargs["drift_threshold_pct"] = float(data["drift_threshold_pct"])
+
+    with wb_lock:
+        wb_state = wb_store.update_state(**kwargs)
+        if not wb_state.get("drift_enabled"):
+            wb_drift_status = {"valid": False, "drifted": False}
+        else:
+            wb_last_drift_check = 0.0  # trigger immediate re-check
+
+    return jsonify({"ok": True, "wb": _get_wb_badge_summary()})
 
 
 @app.route('/api/toggle_roi', methods=['POST'])
