@@ -65,6 +65,107 @@ html, body {
     font-variant-numeric: tabular-nums;
 }
 
+/* ==========================================================================
+   MINIMALIST INDUSTRIAL BOOT & REFRESH LOADING SCREEN
+   ========================================================================== */
+.boot-splash {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: #070a10;
+    background-image:
+        linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+    background-size: 32px 32px;
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.35s ease, visibility 0.35s ease;
+}
+
+.boot-splash.instant {
+    transition: none;
+}
+
+.boot-splash.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.boot-splash-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+    padding: 36px 48px;
+}
+
+.boot-logos {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+}
+
+.boot-logo {
+    width: auto;
+    object-fit: contain;
+}
+
+.boot-logo-goose {
+    height: 56px;
+}
+
+.boot-logo-mexai {
+    height: 42px;
+}
+
+.boot-logo-milma {
+    height: 50px;
+    width: 50px;
+}
+
+.boot-sep {
+    width: 1px;
+    height: 36px;
+    background: linear-gradient(180deg, transparent, rgba(148, 163, 184, 0.35), transparent);
+}
+
+.boot-progress-track {
+    width: 240px;
+    height: 2px;
+    background: #1b2230;
+    border-radius: 2px;
+    overflow: hidden;
+    position: relative;
+}
+
+.boot-progress-bar {
+    position: absolute;
+    top: 0;
+    left: -40%;
+    width: 40%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, #94a3b8, #e2e8f0, transparent);
+    animation: bootSweep 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes bootSweep {
+    0% { left: -40%; }
+    100% { left: 100%; }
+}
+
+.boot-version {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    color: #64748b;
+    text-transform: uppercase;
+}
+
 /* Top 3px Brand Spectrum Rail */
 .brand-spectrum-rail {
     height: 3px;
@@ -139,45 +240,47 @@ html, body {
 
 .milma-brand-logo {
     height: 28px;
-    width: auto;
+    width: 28px;
     object-fit: contain;
-    filter: drop-shadow(0 0 8px rgba(24, 168, 255, 0.35));
 }
 
-/* Navbar View Tabs */
+/* Navbar View Tabs (Industrial Machined Steel Switch) */
 .nav-tabs {
     display: flex;
     align-items: center;
-    background: var(--bg-surface-2);
-    border: 1px solid var(--border-subtle);
-    border-radius: 7px;
+    background: #0b0f16;
+    border: 1px solid #273142;
+    border-radius: 5px;
     padding: 3px;
     gap: 3px;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
 .nav-tab {
     background: transparent;
-    border: none;
-    color: var(--text-secondary);
-    font-family: var(--font-body);
-    font-size: 0.78rem;
+    border: 1px solid transparent;
+    color: #8b98ab;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
     font-weight: 600;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.06em;
     padding: 5px 14px;
-    border-radius: 5px;
+    border-radius: 3px;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
     text-transform: uppercase;
 }
 
 .nav-tab:hover {
-    color: var(--text-primary);
+    color: #e2e8f0;
+    background: rgba(255, 255, 255, 0.03);
 }
 
 .nav-tab.active {
-    background: linear-gradient(135deg, #1448ff 0%, #18a8ff 100%);
-    color: #ffffff;
-    box-shadow: 0 0 12px rgba(24, 168, 255, 0.4);
+    background: linear-gradient(180deg, #283244 0%, #1c2432 100%);
+    border-color: #46546b;
+    color: #f8fafc;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .header-right {
@@ -194,73 +297,50 @@ html, body {
 
 .btn-quick-toggle {
     padding: 5px 11px;
-    border-radius: 6px;
+    border-radius: 4px;
     font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-weight: 700;
+    font-size: 0.7rem;
+    font-weight: 600;
     cursor: pointer;
-    transition: all 0.18s ease;
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface-2);
-    color: var(--text-secondary);
-    letter-spacing: 0.03em;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    border: 1px solid #2e3848;
+    background: linear-gradient(180deg, #1d2430 0%, #141922 100%);
+    color: #cbd5e1;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.btn-quick-toggle:hover {
+    background: linear-gradient(180deg, #252e3d 0%, #1b222e 100%);
+    border-color: #4a586e;
+    color: #ffffff;
 }
 
 .btn-quick-toggle.active {
-    background: rgba(44, 230, 200, 0.14);
-    border-color: rgba(44, 230, 200, 0.5);
-    color: var(--goose-aqua);
+    background: linear-gradient(180deg, #1f2734 0%, #151b25 100%);
+    border-color: #3c495e;
+    border-left: 3px solid #34d399;
+    color: #e2e8f0;
 }
 
 .btn-quick-toggle.inactive {
-    background: rgba(255, 77, 109, 0.12);
-    border-color: rgba(255, 77, 109, 0.45);
-    color: #fb7185;
-}
-
-.status-pill {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 5px 11px;
-    background: rgba(34, 229, 138, 0.12);
-    border: 1px solid rgba(34, 229, 138, 0.35);
-    border-radius: 6px;
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
-    font-weight: 700;
-    color: var(--status-pass);
-}
-
-.status-pill.offline {
-    background: rgba(255, 77, 109, 0.12);
-    border-color: rgba(255, 77, 109, 0.4);
-    color: var(--status-fail);
-}
-
-.status-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: currentColor;
-    box-shadow: 0 0 8px currentColor;
-    animation: pulse 2s infinite;
-}
-
-@keyframes pulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.4; transform: scale(0.85); }
+    background: #10141c;
+    border-color: #29303d;
+    border-left: 3px solid #b94a58;
+    color: #7b8799;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
 }
 
 .clock-display {
     font-family: var(--font-mono);
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 600;
-    color: var(--mexai-cyan);
-    padding: 5px 9px;
-    border-radius: 6px;
-    background: var(--bg-surface-2);
-    border: 1px solid var(--border-subtle);
+    color: #cbd5e1;
+    padding: 5px 10px;
+    border-radius: 4px;
+    background: #0d121a;
+    border: 1px solid #273142;
 }
 
 /* ==========================================================================
@@ -684,20 +764,24 @@ html, body {
 
 .btn-toggle {
     padding: 4px 12px;
-    border-radius: 5px;
+    border-radius: 4px;
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     font-weight: 700;
     cursor: pointer;
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface-3);
-    color: var(--text-muted);
+    border: 1px solid #2e3848;
+    background: #10141c;
+    color: #7b8799;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .btn-toggle.active {
-    background: rgba(44, 230, 200, 0.16);
-    border-color: var(--goose-aqua);
-    color: var(--goose-aqua);
+    background: linear-gradient(180deg, #1f2734 0%, #151b25 100%);
+    border-color: #3c495e;
+    border-left: 3px solid #34d399;
+    color: #e2e8f0;
 }
 
 .options-action-row {
@@ -755,60 +839,77 @@ html, body {
     color: var(--text-secondary);
 }
 
-/* Buttons */
+/* Industrial HMI Machined Buttons (Neutral Steel / Slate — No Neon Gradients) */
 .btn {
     padding: 7px 12px;
-    font-size: 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
     font-weight: 600;
-    border-radius: 6px;
+    text-transform: uppercase;
+    border-radius: 4px;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.08s ease;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    border: 1px solid transparent;
+    border: 1px solid #303a4a;
+    background: linear-gradient(180deg, #1e2633 0%, #141a23 100%);
+    color: #d7e0ec;
     text-decoration: none;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.05em;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.btn:hover {
+    background: linear-gradient(180deg, #273142 0%, #1b222e 100%);
+    border-color: #4c5a70;
+    color: #ffffff;
+}
+
+.btn:active {
+    transform: translateY(1px);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
 }
 
 .btn-secondary {
-    background: var(--bg-surface-3);
-    color: var(--text-primary);
-    border-color: var(--border-subtle);
+    background: linear-gradient(180deg, #1d2430 0%, #141922 100%);
+    color: #cbd5e1;
+    border-color: #2e3848;
 }
 
 .btn-secondary:hover {
-    background: rgba(24, 168, 255, 0.16);
-    border-color: var(--border-bright);
+    background: linear-gradient(180deg, #263040 0%, #1b222e 100%);
+    border-color: #4a586e;
+    color: #f8fafc;
 }
 
 .btn-secondary.active {
-    border-color: rgba(24, 168, 255, 0.55);
-    color: var(--mexai-cyan);
+    background: linear-gradient(180deg, #242d3c 0%, #181f2a 100%);
+    border-color: #49576d;
+    border-left: 3px solid #94a3b8;
+    color: #f1f5f9;
 }
 
-.btn-detection.btn-pouch.active {
-    background: rgba(0, 229, 255, 0.14);
-    border-color: var(--mexai-cyan);
-    color: var(--mexai-cyan);
-}
-
+.btn-detection.btn-pouch.active,
 .btn-detection.btn-crate.active {
-    background: rgba(217, 28, 255, 0.14);
-    border-color: var(--mexai-magenta);
-    color: #f0abfc;
+    background: linear-gradient(180deg, #1f2734 0%, #151b25 100%);
+    border-color: #3c495e;
+    border-left: 3px solid #34d399;
+    color: #e2e8f0;
 }
 
 .btn-detection.inactive {
-    background: rgba(15, 23, 42, 0.8);
-    border-color: rgba(255, 77, 109, 0.4);
-    color: #94a3b8;
+    background: #10141c;
+    border-color: #29303d;
+    border-left: 3px solid #b94a58;
+    color: #7b8799;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
 }
 
 .btn-detection.inactive span {
     text-decoration: line-through;
-    color: var(--status-fail);
+    color: #94a3b8;
 }
 
 .btn-span-full {
@@ -816,37 +917,33 @@ html, body {
 }
 
 .btn-danger {
-    background: rgba(255, 77, 109, 0.14);
-    color: #fb7185;
-    border-color: rgba(255, 77, 109, 0.45);
+    background: linear-gradient(180deg, #23191d 0%, #181115 100%);
+    color: #e2a7b0;
+    border-color: rgba(196, 78, 94, 0.5);
+    border-left: 3px solid #c44e5e;
 }
 
 .btn-danger:hover {
-    background: rgba(255, 77, 109, 0.28);
-    border-color: var(--status-fail);
-    box-shadow: 0 0 12px rgba(255, 77, 109, 0.3);
+    background: linear-gradient(180deg, #2f1d23 0%, #201318 100%);
+    border-color: #d85c6c;
+    color: #ffe4e8;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 3px rgba(0, 0, 0, 0.5);
 }
 
-.btn-export-pdf {
-    background: linear-gradient(135deg, rgba(217, 28, 255, 0.22) 0%, rgba(20, 72, 255, 0.24) 100%);
-    color: #f0abfc;
-    border-color: rgba(217, 28, 255, 0.55);
-}
-
-.btn-export-pdf:hover {
-    background: linear-gradient(135deg, rgba(217, 28, 255, 0.35) 0%, rgba(20, 72, 255, 0.36) 100%);
-    box-shadow: 0 0 12px rgba(217, 28, 255, 0.35);
-}
-
+.btn-export-pdf,
 .btn-export-csv {
-    background: linear-gradient(135deg, rgba(24, 168, 255, 0.22) 0%, rgba(44, 230, 200, 0.22) 100%);
-    color: var(--goose-aqua);
-    border-color: rgba(44, 230, 200, 0.55);
+    background: linear-gradient(180deg, #232b38 0%, #171d27 100%);
+    color: #e2e8f0;
+    border-color: #3d4a5e;
+    border-left: 3px solid #cbd5e1;
 }
 
+.btn-export-pdf:hover,
 .btn-export-csv:hover {
-    background: linear-gradient(135deg, rgba(24, 168, 255, 0.35) 0%, rgba(44, 230, 200, 0.35) 100%);
-    box-shadow: 0 0 12px rgba(44, 230, 200, 0.3);
+    background: linear-gradient(180deg, #2d3748 0%, #1e2633 100%);
+    border-color: #5a6a82;
+    border-left-color: #f8fafc;
+    color: #ffffff;
 }
 
 /* Shift Log Card spanning bottom row of Options view */
@@ -968,30 +1065,27 @@ html, body {
     gap: 6px;
 }
 
-.btn-pdf-mini {
-    display: inline-block;
-    padding: 3px 9px;
-    border-radius: 4px;
-    font-family: var(--font-mono);
-    font-size: 0.68rem;
-    font-weight: 700;
-    text-decoration: none;
-    background: rgba(217, 28, 255, 0.16);
-    border: 1px solid rgba(217, 28, 255, 0.5);
-    color: #f0abfc;
-}
-
+.btn-pdf-mini,
 .btn-csv-mini {
     display: inline-block;
     padding: 3px 9px;
-    border-radius: 4px;
+    border-radius: 3px;
     font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     font-weight: 700;
+    letter-spacing: 0.04em;
     text-decoration: none;
-    background: rgba(44, 230, 200, 0.14);
-    border: 1px solid rgba(44, 230, 200, 0.45);
-    color: var(--goose-aqua);
+    background: linear-gradient(180deg, #1f2734 0%, #151b25 100%);
+    border: 1px solid #354154;
+    color: #cbd5e1;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-pdf-mini:hover,
+.btn-csv-mini:hover {
+    background: linear-gradient(180deg, #2a3446 0%, #1c2432 100%);
+    border-color: #52627a;
+    color: #ffffff;
 }
 
 .empty-state,

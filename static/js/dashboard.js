@@ -4,6 +4,51 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+    // Boot & Refresh Loading Splash Screen
+    const bootSplash = document.getElementById('bootSplash');
+    const splashShownAt = performance.now();
+    let splashDismissed = false;
+
+    function dismissBootSplash() {
+        if (!bootSplash || splashDismissed) return;
+        splashDismissed = true;
+        const elapsed = performance.now() - splashShownAt;
+        const remaining = Math.max(0, 800 - elapsed);
+        setTimeout(() => {
+            bootSplash.classList.remove('instant');
+            bootSplash.classList.add('hidden');
+        }, remaining);
+    }
+
+    let lastDownloadAt = 0;
+    document.addEventListener('click', (e) => {
+        const link = e.target && e.target.closest ? e.target.closest('a[href*="/api/shift/export"]') : null;
+        if (link) lastDownloadAt = performance.now();
+    });
+
+    function showBootSplashInstant() {
+        if (!bootSplash) return;
+        if (performance.now() - lastDownloadAt < 1500) return;
+        bootSplash.classList.add('instant');
+        bootSplash.classList.remove('hidden');
+        // Safety restore in case navigation is cancelled
+        setTimeout(() => {
+            bootSplash.classList.remove('instant');
+            bootSplash.classList.add('hidden');
+        }, 2500);
+    }
+
+    // Re-show loading screen immediately whenever the page refreshes or reloads
+    window.addEventListener('beforeunload', showBootSplashInstant);
+    window.addEventListener('pageshow', (e) => {
+        if (e.persisted && bootSplash) {
+            splashDismissed = false;
+            dismissBootSplash();
+        }
+    });
+    // Safety cap so splash never hangs even if telemetry is temporarily offline
+    setTimeout(dismissBootSplash, 2000);
+
     // Navigation Tabs
     const btnNavMonitor = document.getElementById('btnNavMonitor');
     const btnNavOptions = document.getElementById('btnNavOptions');
@@ -26,8 +71,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Header & Telemetry Elements
     const clockEl = document.getElementById('clockDisplay');
-    const camStatusPill = document.getElementById('camStatusPill');
-    const camStatusText = document.getElementById('camStatusText');
     const telemetryFps = document.getElementById('telemetryFps');
     const telemetryExp = document.getElementById('telemetryExp');
 
@@ -125,18 +168,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function updateUI(data) {
-        // 1. Camera Link Status Pill
-        if (camStatusPill && camStatusText) {
-            if (data.camera_connected) {
-                camStatusPill.className = 'status-pill';
-                camStatusText.textContent = 'CAMERA ONLINE';
-            } else {
-                camStatusPill.className = 'status-pill offline';
-                camStatusText.textContent = 'CONNECTING';
-            }
-        }
+        dismissBootSplash();
 
-        // 2. Options Tab Diagnostics (FPS & Exposure)
+        // 1. Options Tab Diagnostics (FPS & Exposure)
         if (telemetryFps) telemetryFps.textContent = `${(data.fps || 0.0).toFixed(1)} FPS`;
         if (telemetryExp) telemetryExp.textContent = `Exp: ${(data.exposure_ms || 30.0).toFixed(1)} ms`;
 
@@ -502,15 +536,25 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnResetAll) btnResetAll.addEventListener('click', handleResetAll);
     if (btnResetAllOptions) btnResetAllOptions.addEventListener('click', handleResetAll);
 
+    function triggerFileDownload(url) {
+        lastDownloadAt = performance.now();
+        const a = document.createElement('a');
+        a.href = url;
+        a.setAttribute('download', '');
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+    }
+
     if (btnExportPdf) {
         btnExportPdf.addEventListener('click', () => {
-            window.location.href = `/api/shift/export.pdf?t=${Date.now()}`;
+            triggerFileDownload(`/api/shift/export.pdf?t=${Date.now()}`);
         });
     }
 
     if (btnExportCsv) {
         btnExportCsv.addEventListener('click', () => {
-            window.location.href = `/api/shift/export.csv?t=${Date.now()}`;
+            triggerFileDownload(`/api/shift/export.csv?t=${Date.now()}`);
         });
     }
 
