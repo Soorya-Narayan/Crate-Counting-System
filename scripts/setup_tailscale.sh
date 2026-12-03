@@ -20,6 +20,8 @@ readonly CAMERA_SUBNET="169.254.0.0/16"
 readonly DASHBOARD_PORT="5050"
 
 CAM_IFACE=""
+ENABLE_FIREWALL=false
+LAN_CIDR=""
 
 usage() {
     cat <<EOF
@@ -27,6 +29,9 @@ Usage: sudo [TS_AUTHKEY=tskey-auth-...] $0 [OPTIONS]
 
 Options:
   --cam-iface <iface>   Camera Ethernet interface (auto-detected from ${CAMERA_SUBNET}, default: eth0)
+  --firewall            Configure UFW firewall (inbound 22/5050 only from --lan-cidr and tailscale0,
+                        plus full traffic on camera interface; requires typing YES to confirm)
+  --lan-cidr <cidr>     Plant LAN subnet CIDR for --firewall (e.g. 192.168.1.0/24)
   -h, --help            Show this help message
 
 Notes:
@@ -52,6 +57,18 @@ parse_args() {
                 CAM_IFACE="$2"
                 shift 2
                 ;;
+            --firewall)
+                ENABLE_FIREWALL=true
+                shift
+                ;;
+            --lan-cidr)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    echo "ERROR: --lan-cidr requires an IPv4 CIDR (e.g. 192.168.1.0/24)." >&2
+                    exit 1
+                fi
+                LAN_CIDR="$2"
+                shift 2
+                ;;
             -h|--help)
                 usage
                 exit 0
@@ -63,6 +80,17 @@ parse_args() {
                 ;;
         esac
     done
+
+    if [[ "$ENABLE_FIREWALL" == true ]]; then
+        if [[ -z "$LAN_CIDR" ]]; then
+            echo "ERROR: --firewall requires --lan-cidr <CIDR> (e.g. --lan-cidr 192.168.1.0/24)." >&2
+            exit 1
+        fi
+        if [[ ! "$LAN_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]]; then
+            echo "ERROR: Invalid --lan-cidr '${LAN_CIDR}'. Expected IPv4 CIDR such as 192.168.1.0/24." >&2
+            exit 1
+        fi
+    fi
 }
 
 check_environment() {
@@ -220,6 +248,77 @@ verify_camera_and_service() {
     echo "Vision service (${SERVICE_NAME}): ${svc_state:-unknown} (left untouched)"
 }
 
+detect_current_ssh_ip() {
+    local conn="${SSH_CONNECTION:-${SSH_CLIENT:-}}"
+    if [[ -n "$conn" ]]; then
+        awk '{print $1}' <<< "$conn"
+    fi
+}
+
+configure_firewall() {
+    echo ""
+    echo "[Firewall] Preparing UFW rules..."
+    if ! command -v ufw >/dev/null 2>&1; then
+        echo "ufw not installed; attempting installation via apt-get..."
+        if ! (apt-get update -qq && apt-get install -y ufw); then
+            echo "WARNING: ufw is not installed and could not be installed; skipping firewall setup." >&2
+            return 0
+        fi
+    fi
+
+    local ssh_src_ip=""
+    ssh_src_ip="$(detect_current_ssh_ip || true)"
+
+    echo ""
+    echo "================================================================"
+    echo "  PLANNED UFW FIREWALL RULES (REVIEW BEFORE APPLYING)"
+    echo "================================================================"
+    echo "  Default policy : DENY incoming, ALLOW outgoing"
+    if [[ -n "$ssh_src_ip" ]]; then
+        echo "  [1] ALLOW in TCP 22 from current SSH client (${ssh_src_ip}) [anti-lockout]"
+    fi
+    echo "  [2] ALLOW ALL inbound on camera interface '${CAM_IFACE}' (GigE Vision UDP/GVCP)"
+    echo "  [3] ALLOW in TCP 22 & TCP ${DASHBOARD_PORT} on interface 'tailscale0'"
+    echo "  [4] ALLOW in TCP 22 & TCP ${DASHBOARD_PORT} from plant LAN '${LAN_CIDR}'"
+    echo "================================================================"
+    echo ""
+
+    if [[ ! -t 0 ]]; then
+        echo "ERROR: --firewall requires interactive confirmation (type YES). Aborting firewall change." >&2
+        exit 1
+    fi
+
+    local confirm=""
+    printf "Type YES (all caps) to apply these firewall rules: "
+    read -r confirm
+    if [[ "$confirm" != "YES" ]]; then
+        echo "Firewall setup cancelled (no UFW rules were modified)."
+        return 0
+    fi
+
+    # Anti-lockout: allow active SSH source BEFORE applying default deny
+    if [[ -n "$ssh_src_ip" ]]; then
+        ufw allow from "${ssh_src_ip}" to any port 22 proto tcp comment "Active SSH anti-lockout"
+    fi
+
+    # Keep Baumer GigE Vision UDP/GVCP/GVSP completely open on the isolated camera NIC
+    ufw allow in on "${CAM_IFACE}" comment "Baumer GigE Vision camera interface"
+
+    # Allow SSH (22) and Vision dashboard (5050) from Tailscale and plant LAN only
+    ufw allow in on tailscale0 to any port 22 proto tcp comment "Tailscale SSH"
+    ufw allow in on tailscale0 to any port "${DASHBOARD_PORT}" proto tcp comment "Tailscale Vision HMI"
+    ufw allow from "${LAN_CIDR}" to any port 22 proto tcp comment "Plant LAN SSH"
+    ufw allow from "${LAN_CIDR}" to any port "${DASHBOARD_PORT}" proto tcp comment "Plant LAN Vision HMI"
+
+    ufw default deny incoming
+    ufw default allow outgoing
+    ufw --force enable
+
+    echo ""
+    echo "--- ufw status verbose ---"
+    ufw status verbose
+}
+
 main() {
     parse_args "$@"
     check_environment
@@ -231,6 +330,9 @@ main() {
     install_tailscale_if_needed
     bring_up_tailscale
     print_tailscale_summary
+    if [[ "$ENABLE_FIREWALL" == true ]]; then
+        configure_firewall
+    fi
     verify_camera_and_service "$before_route"
 }
 
