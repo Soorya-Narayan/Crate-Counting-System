@@ -111,21 +111,16 @@ html, body {
 }
 
 .boot-logo {
+    height: 52px;
     width: auto;
     object-fit: contain;
 }
 
-.boot-logo-goose {
-    height: 56px;
-}
-
-.boot-logo-mexai {
-    height: 42px;
-}
-
+.boot-logo-goose,
+.boot-logo-mexai,
 .boot-logo-milma {
-    height: 50px;
-    width: 50px;
+    height: 52px;
+    width: auto;
 }
 
 .boot-sep {
@@ -218,30 +213,18 @@ html, body {
     -webkit-text-fill-color: transparent;
 }
 
-.goose-brand-logo {
-    height: 30px;
+.goose-brand-logo,
+.mexai-brand-logo,
+.milma-brand-logo {
+    height: 28px;
     width: auto;
     object-fit: contain;
-    filter: drop-shadow(0 0 8px rgba(44, 230, 200, 0.35));
 }
 
 .brand-sep {
     width: 1px;
     height: 22px;
-    background: linear-gradient(180deg, transparent, rgba(0, 229, 255, 0.45), transparent);
-}
-
-.mexai-brand-logo {
-    height: 24px;
-    width: auto;
-    object-fit: contain;
-    filter: drop-shadow(0 0 8px rgba(217, 28, 255, 0.35));
-}
-
-.milma-brand-logo {
-    height: 28px;
-    width: 28px;
-    object-fit: contain;
+    background: linear-gradient(180deg, transparent, rgba(148, 163, 184, 0.4), transparent);
 }
 
 /* Navbar View Tabs (Industrial Machined Steel Switch) */
@@ -303,33 +286,31 @@ html, body {
     font-weight: 600;
     cursor: pointer;
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-    border: 1px solid #2e3848;
-    background: linear-gradient(180deg, #1d2430 0%, #141922 100%);
-    color: #cbd5e1;
+    border: 1px solid #354358;
+    background: linear-gradient(180deg, #1f2836 0%, #151c26 100%);
+    color: #e2e8f0;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.4);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .btn-quick-toggle:hover {
-    background: linear-gradient(180deg, #252e3d 0%, #1b222e 100%);
-    border-color: #4a586e;
+    background: linear-gradient(180deg, #293548 0%, #1c2533 100%);
+    border-color: #4f627e;
     color: #ffffff;
 }
 
 .btn-quick-toggle.active {
-    background: linear-gradient(180deg, #1f2734 0%, #151b25 100%);
-    border-color: #3c495e;
-    border-left: 3px solid #34d399;
+    background: linear-gradient(180deg, #1f2836 0%, #151c26 100%);
+    border-color: #354358;
     color: #e2e8f0;
 }
 
 .btn-quick-toggle.inactive {
-    background: #10141c;
-    border-color: #29303d;
-    border-left: 3px solid #b94a58;
-    color: #7b8799;
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
+    background: #121821;
+    border-color: #2a3546;
+    color: #7c8b9e;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
 .clock-display {
@@ -769,19 +750,19 @@ html, body {
     font-size: 0.7rem;
     font-weight: 700;
     cursor: pointer;
-    border: 1px solid #2e3848;
-    background: #10141c;
-    color: #7b8799;
+    border: 1px solid #2a3546;
+    background: #121821;
+    color: #7c8b9e;
     letter-spacing: 0.05em;
     text-transform: uppercase;
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .btn-toggle.active {
-    background: linear-gradient(180deg, #1f2734 0%, #151b25 100%);
-    border-color: #3c495e;
-    border-left: 3px solid #34d399;
+    background: linear-gradient(180deg, #1f2836 0%, #151c26 100%);
+    border-color: #354358;
     color: #e2e8f0;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 .options-action-row {
@@ -839,8 +820,15 @@ html, body {
     color: var(--text-secondary);
 }
 
-/* Industrial HMI Machined Buttons (Neutral Steel / Slate — No Neon Gradients) */
-.btn {
+/* Industrial HMI Machined Buttons (Uniform Standard Slate Steel Across All Controls) */
+.btn,
+.btn-secondary,
+.btn-danger,
+.btn-export-pdf,
+.btn-export-csv,
+.btn-detection.btn-pouch.active,
+.btn-detection.btn-crate.active,
+.btn-secondary.active {
     padding: 7px 12px;
     font-family: var(--font-mono);
     font-size: 0.71rem;
@@ -853,18 +841,23 @@ html, body {
     align-items: center;
     justify-content: center;
     gap: 5px;
-    border: 1px solid #303a4a;
-    background: linear-gradient(180deg, #1e2633 0%, #141a23 100%);
-    color: #d7e0ec;
+    border: 1px solid #354358;
+    background: linear-gradient(180deg, #1f2836 0%, #151c26 100%);
+    color: #e2e8f0;
     text-decoration: none;
     letter-spacing: 0.05em;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
-.btn:hover {
-    background: linear-gradient(180deg, #273142 0%, #1b222e 100%);
-    border-color: #4c5a70;
+.btn:hover,
+.btn-secondary:hover,
+.btn-danger:hover,
+.btn-export-pdf:hover,
+.btn-export-csv:hover {
+    background: linear-gradient(180deg, #293548 0%, #1c2533 100%);
+    border-color: #4f627e;
     color: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 3px rgba(0, 0, 0, 0.5);
 }
 
 .btn:active {
@@ -872,78 +865,20 @@ html, body {
     box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
 }
 
-.btn-secondary {
-    background: linear-gradient(180deg, #1d2430 0%, #141922 100%);
-    color: #cbd5e1;
-    border-color: #2e3848;
-}
-
-.btn-secondary:hover {
-    background: linear-gradient(180deg, #263040 0%, #1b222e 100%);
-    border-color: #4a586e;
-    color: #f8fafc;
-}
-
-.btn-secondary.active {
-    background: linear-gradient(180deg, #242d3c 0%, #181f2a 100%);
-    border-color: #49576d;
-    border-left: 3px solid #94a3b8;
-    color: #f1f5f9;
-}
-
-.btn-detection.btn-pouch.active,
-.btn-detection.btn-crate.active {
-    background: linear-gradient(180deg, #1f2734 0%, #151b25 100%);
-    border-color: #3c495e;
-    border-left: 3px solid #34d399;
-    color: #e2e8f0;
-}
-
 .btn-detection.inactive {
-    background: #10141c;
-    border-color: #29303d;
-    border-left: 3px solid #b94a58;
-    color: #7b8799;
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
+    background: #121821;
+    border-color: #2a3546;
+    color: #7c8b9e;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
 .btn-detection.inactive span {
     text-decoration: line-through;
-    color: #94a3b8;
+    color: #7c8b9e;
 }
 
 .btn-span-full {
     grid-column: 1 / -1;
-}
-
-.btn-danger {
-    background: linear-gradient(180deg, #23191d 0%, #181115 100%);
-    color: #e2a7b0;
-    border-color: rgba(196, 78, 94, 0.5);
-    border-left: 3px solid #c44e5e;
-}
-
-.btn-danger:hover {
-    background: linear-gradient(180deg, #2f1d23 0%, #201318 100%);
-    border-color: #d85c6c;
-    color: #ffe4e8;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 3px rgba(0, 0, 0, 0.5);
-}
-
-.btn-export-pdf,
-.btn-export-csv {
-    background: linear-gradient(180deg, #232b38 0%, #171d27 100%);
-    color: #e2e8f0;
-    border-color: #3d4a5e;
-    border-left: 3px solid #cbd5e1;
-}
-
-.btn-export-pdf:hover,
-.btn-export-csv:hover {
-    background: linear-gradient(180deg, #2d3748 0%, #1e2633 100%);
-    border-color: #5a6a82;
-    border-left-color: #f8fafc;
-    color: #ffffff;
 }
 
 /* Shift Log Card spanning bottom row of Options view */
