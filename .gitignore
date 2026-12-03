@@ -47,6 +47,7 @@ data/*.db-wal
 data/*.db-shm
 data/backups/
 data/camera_config.json
+data/pending_crate_audits.json
 data/auth.json
 data/secret.key
 data/*.tmp

@@ -33,7 +33,7 @@ from ultralytics import YOLO
 from auth import PIN_NOT_CONFIGURED_MSG, SupervisorAuthManager, register_auth_routes
 from baumer_camera import BaumerCamera
 from counting import CrateCountingEngine
-from shift_logger import ShiftLogger
+from shift_logger import CrateAuditRetryQueue, ShiftLogger
 from hailo_detector import HailoYOLODetector, is_hailo_available
 from white_balance import (
     BUILTIN_PROFILES,
@@ -79,7 +79,12 @@ if not auth_manager.is_pin_configured():
 # ==============================================================================
 # Power-Cut Safe SQLite Shift Logger (WAL mode) & Independent White Balance Store
 SHIFT_DB_PATH = os.environ.get("SHIFT_DB_PATH", "data/milma_shifts.db")
+AUDIT_RETRY_QUEUE_PATH = os.environ.get(
+    "AUDIT_RETRY_QUEUE_PATH",
+    os.path.join(os.path.dirname(SHIFT_DB_PATH) or "data", "pending_crate_audits.json"),
+)
 shift_logger = ShiftLogger(SHIFT_DB_PATH)
+audit_retry_queue = CrateAuditRetryQueue(queue_path=AUDIT_RETRY_QUEUE_PATH)
 _restored_shift = shift_logger.get_active_shift()
 
 wb_store = WhiteBalanceStore(SHIFT_DB_PATH)
@@ -298,6 +303,8 @@ detection_filters = {
 
 counting_lock = threading.Lock()
 _restored_last_crate = shift_logger.get_last_crate_audit()
+_last_committed_shift: Dict[str, Any] = dict(_restored_shift)
+_last_committed_crate: Optional[Dict[str, Any]] = dict(_restored_last_crate) if _restored_last_crate else None
 counting_engine = CrateCountingEngine(
     initial_total_crates=int(_restored_shift.get("total_crates", 0)),
     initial_total_pouches=int(_restored_shift.get("total_pouches", 0)),
@@ -314,6 +321,110 @@ tracker_state = {
     "loose_pouches_in_view": 0,
     "current_crates_count": 0
 }
+
+
+def reconcile_totals_from_db() -> Dict[str, Any]:
+    """
+    Reconcile live counting_engine / tracker_state / telemetry totals strictly against
+    SQLite's committed shift record (falling back to last committed snapshot if DB is down).
+    """
+    global _last_committed_shift, _last_committed_crate
+    try:
+        db_shift = shift_logger.get_active_shift()
+        db_last = shift_logger.get_last_crate_audit()
+        if db_shift:
+            _last_committed_shift = dict(db_shift)
+        _last_committed_crate = dict(db_last) if db_last else None
+    except Exception as e:
+        logger.warning(f"Could not read active shift from SQLite during reconciliation: {e}")
+
+    c_crates = int(_last_committed_shift.get("total_crates", 0))
+    c_pouches = int(_last_committed_shift.get("total_pouches", 0))
+    c_low_conf = int(_last_committed_shift.get("low_confidence_crates", 0))
+
+    with counting_lock:
+        counting_engine.sync_committed_totals(
+            total_crates=c_crates,
+            total_pouches=c_pouches,
+            last_crate=_last_committed_crate,
+        )
+        if _last_committed_crate is None:
+            counting_engine.last_audit_status = "AWAITING CRATE"
+            counting_engine.last_audit_class = "badge-warn"
+        audit_status = counting_engine.last_audit_status
+        audit_class = counting_engine.last_audit_class
+
+    tracker_state["total_counted_crates"] = c_crates
+    tracker_state["total_counted_pouches"] = c_pouches
+    tracker_state["last_audit_status"] = audit_status
+    tracker_state["last_audit_class"] = audit_class
+
+    with frame_cond:
+        latest_telemetry["active_shift"] = dict(_last_committed_shift)
+        latest_telemetry["total_counted_crates"] = c_crates
+        latest_telemetry["total_counted_pouches"] = c_pouches
+        latest_telemetry["low_confidence_crates"] = c_low_conf
+        latest_telemetry["last_audit_status"] = audit_status
+        latest_telemetry["last_audit_class"] = audit_class
+        latest_telemetry["db_health"] = audit_retry_queue.get_status()
+
+    return dict(_last_committed_shift)
+
+
+def persist_crossed_crate_event(ev: Dict[str, Any]) -> bool:
+    """
+    Persist a crate crossing audit to SQLite.
+    On failure, enqueue into the fsync'd retry queue and roll back on-screen totals to
+    match the DB so displayed counts are always reconcilable with SQLite.
+    """
+    try:
+        shift_logger.record_crate_audit(
+            crate_type=ev["crate_type"],
+            pouch_count=ev["pouch_count"],
+            pouch_green=ev["pouch_green"],
+            pouch_orange=ev["pouch_orange"],
+            pouch_purple=ev["pouch_purple"],
+            track_id=ev["track_id"],
+            confidence=ev["confidence"],
+            expected_pouches=ev["expected_pouches"],
+            low_confidence=ev["low_confidence"],
+        )
+        reconcile_totals_from_db()
+        return True
+    except Exception as e:
+        logger.error(f"DB WRITE ERROR in record_crate_audit (queued for 5s retry): {e}")
+        audit_retry_queue.enqueue(ev, error_msg=str(e))
+        reconcile_totals_from_db()
+        return False
+
+
+def flush_pending_crate_audits() -> Dict[str, Any]:
+    """Drain any queued crate audits into SQLite and reconcile displayed totals."""
+    res = audit_retry_queue.flush(shift_logger)
+    if res.get("flushed", 0) > 0:
+        logger.info(
+            f"Flushed {res['flushed']} queued crate audit(s) to SQLite "
+            f"({res['remaining']} remaining)."
+        )
+        reconcile_totals_from_db()
+    else:
+        with frame_cond:
+            latest_telemetry["db_health"] = audit_retry_queue.get_status()
+    return res
+
+
+def audit_retry_worker() -> None:
+    """Background worker retrying persisted failed DB crate audits every 5 seconds."""
+    # Attempt immediate recovery of any pending audits left over from before a reboot
+    if audit_retry_queue.get_status()["pending_count"] > 0:
+        flush_pending_crate_audits()
+    while True:
+        time.sleep(5.0)
+        try:
+            if audit_retry_queue.get_status()["pending_count"] > 0:
+                flush_pending_crate_audits()
+        except Exception as e:
+            logger.warning(f"audit_retry_worker loop error: {e}")
 
 # Stream Frame & Telemetry State
 latest_jpeg_frame: Optional[bytes] = None
@@ -704,30 +815,16 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
 
     for ev in count_res["crossed_events"]:
         tracker_state["pulse_frames"] = 8
-        try:
-            saved_audit = shift_logger.record_crate_audit(
-                crate_type=ev["crate_type"],
-                pouch_count=ev["pouch_count"],
-                pouch_green=ev["pouch_green"],
-                pouch_orange=ev["pouch_orange"],
-                pouch_purple=ev["pouch_purple"],
-                track_id=ev["track_id"],
-                confidence=ev["confidence"],
-                expected_pouches=ev["expected_pouches"],
-                low_confidence=ev["low_confidence"],
-            )
-            if saved_audit and saved_audit.get("crate_code"):
-                with counting_lock:
-                    counting_engine.set_last_crossed_crate(
-                        crate_code=saved_audit["crate_code"],
-                        pouch_count=ev["pouch_count"],
-                        expected_pouches=ev["expected_pouches"],
-                        low_confidence=ev["low_confidence"],
-                    )
-                    count_res["last_audit_status"] = counting_engine.last_audit_status
-                    count_res["last_audit_class"] = counting_engine.last_audit_class
-        except Exception as e:
-            logger.warning(f"Shift log crate audit write error: {e}")
+        persist_crossed_crate_event(ev)
+
+    if count_res["crossed_events"]:
+        # Re-read reconciled totals & verdict so live counters match SQLite even on DB write failure
+        with counting_lock:
+            count_res["total_counted_crates"] = counting_engine.total_counted_crates
+            count_res["total_counted_pouches"] = counting_engine.total_counted_pouches
+            if detect_pouches:
+                count_res["last_audit_status"] = counting_engine.last_audit_status
+                count_res["last_audit_class"] = counting_engine.last_audit_class
 
     approaching_pouches = count_res["approaching_crate_pouches"]
     loose_pouches_in_view = count_res["loose_pouches_in_view"]
@@ -1189,7 +1286,10 @@ def video_capture_worker():
 
             ret, jpeg = cv2.imencode('.jpg', stream_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
             if ret:
-                active_shift_snap = shift_logger.get_active_shift()
+                try:
+                    active_shift_snap = shift_logger.get_active_shift()
+                except Exception:
+                    active_shift_snap = dict(_last_committed_shift)
                 with frame_cond:
                     latest_jpeg_frame = jpeg.tobytes()
                     latest_frame_id += 1
@@ -1198,6 +1298,7 @@ def video_capture_worker():
                         "camera_connected": baumer_connected,
                         "inference_engine": inference_engine,
                         "active_shift": active_shift_snap,
+                        "db_health": audit_retry_queue.get_status(),
                         "fps": current_fps,
                         "exposure_ms": baumer_exposure_ms,
                         "camera_rotation": camera_rotation,
@@ -1235,11 +1336,14 @@ def video_capture_worker():
         time.sleep(1.0)
 
 
-# Launch video worker thread (skipped in unit-test mode)
+# Launch video & DB retry worker threads (skipped in unit-test mode)
 video_thread = None
+audit_retry_thread = None
 if not _SKIP_RUNTIME:
     video_thread = threading.Thread(target=video_capture_worker, daemon=True)
     video_thread.start()
+    audit_retry_thread = threading.Thread(target=audit_retry_worker, daemon=True)
+    audit_retry_thread.start()
 
 
 # ==============================================================================
@@ -1306,6 +1410,7 @@ def get_status():
     with frame_cond:
         payload = dict(latest_telemetry)
     payload["auth"] = auth_manager.get_public_status(session, client_ip=request.remote_addr or "")
+    payload["db_health"] = audit_retry_queue.get_status()
     return jsonify(payload)
 
 
@@ -1736,10 +1841,15 @@ def toggle_detection():
 @require_supervisor
 def reset_tripwire():
     """Closes active shift into SQLite history and starts a fresh shift counter."""
-    global tracker_state
+    global tracker_state, _last_committed_shift, _last_committed_crate
+    # Flush any pending DB writes before rotating the shift
+    if audit_retry_queue.get_status()["pending_count"] > 0:
+        flush_pending_crate_audits()
     data = request.json or {}
     notes = str(data.get("notes", "")).strip()
     new_shift = shift_logger.start_new_shift(notes=notes)
+    _last_committed_shift = dict(new_shift)
+    _last_committed_crate = None
     with counting_lock:
         counting_engine.reset_shift(0, 0, last_crate=None)
     tracker_state["total_counted_pouches"] = 0
@@ -1759,8 +1869,11 @@ def reset_tripwire():
 @require_supervisor
 def reset_all_shift_data():
     """Completely clears all shift logs, crate audits, and live screen counters to start fresh."""
-    global tracker_state
+    global tracker_state, _last_committed_shift, _last_committed_crate
+    audit_retry_queue.clear()
     fresh_shift = shift_logger.reset_all_data()
+    _last_committed_shift = dict(fresh_shift)
+    _last_committed_crate = None
     with counting_lock:
         counting_engine.reset_shift(0, 0, last_crate=None)
     tracker_state["total_counted_pouches"] = 0

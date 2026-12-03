@@ -164,6 +164,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Audit & Tracking Elements
     const crateAuditBadge = document.getElementById('crateAuditBadge');
+    const dbWriteErrorBadge = document.getElementById('dbWriteErrorBadge');
     const cratePouchesCount = document.getElementById('cratePouchesCount');
     const loosePouchesCount = document.getElementById('loosePouchesCount');
     const lowConfCratesCount = document.getElementById('lowConfCratesCount');
@@ -236,7 +237,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (pinModalFormWrap) pinModalFormWrap.classList.toggle('hidden', !configured);
         if (pinModalSubtitle) {
             pinModalSubtitle.textContent = configured
-                ? 'Enter the 4–8 digit supervisor PIN to unlock controls for 15 minutes.'
+                ? 'Enter the 6–8 digit supervisor PIN to unlock controls for 15 minutes.'
                 : 'State-changing controls are disabled until a supervisor PIN is configured on the device.';
         }
         if (!configured) {
@@ -333,8 +334,8 @@ document.addEventListener('DOMContentLoaded', () => {
     async function submitSupervisorPin() {
         if (!pinModalInput) return;
         const pin = pinModalInput.value.trim();
-        if (!/^\d{4,8}$/.test(pin)) {
-            setPinModalMsg('PIN must be 4 to 8 numeric digits.', true);
+        if (!/^\d{6,8}$/.test(pin)) {
+            setPinModalMsg('PIN must be 6 to 8 numeric digits.', true);
             return;
         }
         if (btnPinSubmit) btnPinSubmit.disabled = true;
@@ -532,10 +533,22 @@ document.addEventListener('DOMContentLoaded', () => {
             if (shiftLowConfCrates) shiftLowConfCrates.textContent = lowConf.toLocaleString();
         }
 
-        // 4. Audit Verdict & Counters
+        // 4. Audit Verdict, DB Write Health & Counters
         if (crateAuditBadge && data.last_audit_status) {
             crateAuditBadge.textContent = data.last_audit_status;
             crateAuditBadge.className = `kpi-value ${data.last_audit_class || 'badge-neutral'}`;
+        }
+        if (dbWriteErrorBadge) {
+            const dbh = data.db_health || {};
+            const hasDbErr = Boolean(dbh.db_write_error);
+            dbWriteErrorBadge.classList.toggle('hidden', !hasDbErr);
+            if (hasDbErr) {
+                const pending = Number(dbh.pending_count || 0);
+                dbWriteErrorBadge.textContent = pending > 0
+                    ? `DB WRITE ERROR · ${pending} QUEUED`
+                    : 'DB WRITE ERROR';
+                dbWriteErrorBadge.title = dbh.last_error || 'SQLite write failed; retrying every 5s';
+            }
         }
 
         const isPouchActive = data.detect_pouches !== false;

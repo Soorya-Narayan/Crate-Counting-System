@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/style.css?v=2.7">
+    <link rel="stylesheet" href="/static/css/style.css?v=2.8">
 </head>
 <body>
     <!-- Minimalist Industrial Boot / Refresh Splash Screen -->
@@ -95,6 +95,7 @@
                             <div class="verdict-display">
                                 <span class="kpi-value badge-neutral" id="crateAuditBadge">NO CRATE CROSSED YET</span>
                             </div>
+                            <div id="dbWriteErrorBadge" class="db-error-badge font-mono hidden" role="alert">DB WRITE ERROR</div>
                         </section>
 
                         <!-- 2x2 High-Contrast Counter Readouts -->
@@ -391,9 +392,9 @@
                 <h3 id="pinModalTitle" class="font-mono">SUPERVISOR ACCESS</h3>
                 <button id="btnPinModalClose" class="btn btn-compact" type="button">Close</button>
             </div>
-            <p id="pinModalSubtitle" class="hmi-modal-desc">Enter the 4–8 digit supervisor PIN to unlock controls for 15 minutes.</p>
+            <p id="pinModalSubtitle" class="hmi-modal-desc">Enter the 6–8 digit supervisor PIN to unlock controls for 15 minutes.</p>
             <div id="pinModalFormWrap">
-                <input id="pinModalInput" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" class="hmi-modal-input font-mono" placeholder="Enter PIN">
+                <input id="pinModalInput" type="password" inputmode="numeric" pattern="[0-9]*" minlength="6" maxlength="8" autocomplete="off" class="hmi-modal-input font-mono" placeholder="Enter 6–8 digit PIN">
                 <div class="hmi-modal-actions">
                     <button id="btnPinCancel" class="btn" type="button">Cancel</button>
                     <button id="btnPinSubmit" class="btn" type="button">Unlock</button>
@@ -420,6 +421,6 @@
     </div>
 
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=2.7"></script>
+    <script src="/static/js/dashboard.js?v=2.8"></script>
 </body>
 </html>

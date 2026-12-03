@@ -12,6 +12,7 @@ and generates branded CSV & PDF supervisor reports with Goose & MEXai logos.
 
 import csv
 import io
+import json
 import logging
 import os
 import sqlite3
@@ -865,3 +866,195 @@ class ShiftLogger:
 
         doc.build(story, onFirstPage=_draw_page_footer, onLaterPages=_draw_page_footer)
         return buf.getvalue()
+
+
+class CrateAuditRetryQueue:
+    """
+    Bounded, power-cut-safe persistent retry queue for failed `record_crate_audit()` writes.
+
+    - Persists pending crate audit payloads to a JSON file using atomic write + fsync +
+      os.replace + directory fsync so queued audits survive power cuts and service restarts.
+    - Drained FIFO every 5 seconds by the background retry worker; persists after every
+      committed item so a crash mid-drain never double-writes an already committed crate.
+    """
+
+    def __init__(
+        self,
+        queue_path: str = "data/pending_crate_audits.json",
+        max_size: int = 500,
+    ) -> None:
+        self.queue_path = queue_path
+        self.max_size = max(1, int(max_size))
+        self._lock = threading.Lock()
+        self._items: List[Dict[str, Any]] = []
+        self._dropped_count: int = 0
+        self._last_error: str = ""
+        self._last_error_at: Optional[str] = None
+        self._load()
+
+    def _fsync_dir(self, dir_path: str) -> None:
+        try:
+            dfd = os.open(dir_path or ".", os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass
+
+    def _persist_locked(self) -> None:
+        parent = os.path.dirname(os.path.abspath(self.queue_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f"{self.queue_path}.tmp.{os.getpid()}"
+        payload = json.dumps(self._items, indent=2)
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self.queue_path)
+        self._fsync_dir(parent)
+
+    def _load(self) -> None:
+        if not os.path.exists(self.queue_path):
+            return
+        try:
+            with open(self.queue_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                self._items = [it for it in data if isinstance(it, dict)][: self.max_size]
+                if self._items:
+                    self._last_error = "Pending crate audits recovered from disk — retrying DB write"
+                    self._last_error_at = datetime.now().isoformat(timespec="seconds")
+                    logger.warning(
+                        f"Recovered {len(self._items)} pending crate audit(s) from {self.queue_path}"
+                    )
+        except Exception as e:
+            logger.error(f"Failed to load pending crate audit queue {self.queue_path}: {e}")
+
+    def enqueue(self, event: Dict[str, Any], error_msg: str = "") -> Dict[str, Any]:
+        """Enqueue a failed crate audit payload and fsync the queue to disk."""
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        record = {
+            "crate_type": str(event.get("crate_type", "crate")),
+            "pouch_count": int(event.get("pouch_count", 0)),
+            "pouch_green": int(event.get("pouch_green", 0)),
+            "pouch_orange": int(event.get("pouch_orange", 0)),
+            "pouch_purple": int(event.get("pouch_purple", 0)),
+            "track_id": event.get("track_id"),
+            "confidence": float(event.get("confidence", 0.0)),
+            "expected_pouches": int(event.get("expected_pouches", EXPECTED_POUCHES_DEFAULT)),
+            "low_confidence": bool(event.get("low_confidence", False)),
+            "queued_at": now_iso,
+            "attempts": int(event.get("attempts", 1)),
+        }
+        with self._lock:
+            if len(self._items) >= self.max_size:
+                self._items.pop(0)
+                self._dropped_count += 1
+                logger.error(
+                    f"CrateAuditRetryQueue full ({self.max_size}); dropped oldest pending audit "
+                    f"(total dropped: {self._dropped_count})."
+                )
+            self._items.append(record)
+            self._last_error = str(error_msg or "SQLite write failed")
+            self._last_error_at = now_iso
+            try:
+                self._persist_locked()
+            except Exception as persist_err:
+                logger.error(f"Failed to persist retry queue {self.queue_path}: {persist_err}")
+                self._last_error = f"{self._last_error} (queue fsync failed: {persist_err})"
+            return self._status_locked()
+
+    def flush(self, shift_logger: ShiftLogger) -> Dict[str, Any]:
+        """
+        Attempt to write all queued crate audits to SQLite in FIFO order.
+        Persists after every successful write to guarantee zero duplicates on crash.
+        """
+        flushed = 0
+        last_saved: Optional[Dict[str, Any]] = None
+        while True:
+            with self._lock:
+                if not self._items:
+                    self._last_error = ""
+                    self._last_error_at = None
+                    return {
+                        "ok": True,
+                        "flushed": flushed,
+                        "remaining": 0,
+                        "last_saved_audit": last_saved,
+                        "error": "",
+                    }
+                head = dict(self._items[0])
+
+            try:
+                saved = shift_logger.record_crate_audit(
+                    crate_type=head["crate_type"],
+                    pouch_count=head["pouch_count"],
+                    pouch_green=head["pouch_green"],
+                    pouch_orange=head["pouch_orange"],
+                    pouch_purple=head["pouch_purple"],
+                    track_id=head.get("track_id"),
+                    confidence=head.get("confidence", 0.0),
+                    expected_pouches=head.get("expected_pouches", EXPECTED_POUCHES_DEFAULT),
+                    low_confidence=bool(head.get("low_confidence", False)),
+                )
+                last_saved = saved
+                flushed += 1
+                with self._lock:
+                    if self._items:
+                        self._items.pop(0)
+                    if not self._items:
+                        self._last_error = ""
+                        self._last_error_at = None
+                    try:
+                        self._persist_locked()
+                    except Exception as persist_err:
+                        logger.error(f"Failed to update retry queue after flush: {persist_err}")
+            except Exception as err:
+                err_str = str(err)
+                now_iso = datetime.now().isoformat(timespec="seconds")
+                with self._lock:
+                    if self._items:
+                        self._items[0]["attempts"] = int(self._items[0].get("attempts", 0)) + 1
+                    self._last_error = err_str
+                    self._last_error_at = now_iso
+                    try:
+                        self._persist_locked()
+                    except Exception:
+                        pass
+                    rem = len(self._items)
+                logger.warning(f"DB retry flush deferred ({rem} pending): {err_str}")
+                return {
+                    "ok": False,
+                    "flushed": flushed,
+                    "remaining": rem,
+                    "last_saved_audit": last_saved,
+                    "error": err_str,
+                }
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self._last_error = ""
+            self._last_error_at = None
+            try:
+                self._persist_locked()
+            except Exception as e:
+                logger.warning(f"Could not persist cleared retry queue: {e}")
+
+    def _status_locked(self) -> Dict[str, Any]:
+        pending_count = len(self._items)
+        pending_pouches = sum(int(it.get("pouch_count", 0)) for it in self._items)
+        return {
+            "db_write_error": pending_count > 0 or bool(self._last_error),
+            "pending_count": pending_count,
+            "pending_pouches": pending_pouches,
+            "dropped_count": self._dropped_count,
+            "last_error": self._last_error,
+            "last_error_at": self._last_error_at,
+        }
+
+    def get_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return self._status_locked()

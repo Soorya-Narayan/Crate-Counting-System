@@ -99,8 +99,17 @@ class TestSupervisorAuthManager(unittest.TestCase):
         self.assertEqual(auth_mode, 0o600)
         self.assertEqual(secret_mode, 0o600)
 
+    def test_pin_minimum_6_digits_enforced(self):
+        """Fix 3: PIN must be at least 6 digits (and at most 8 digits)."""
+        for bad_pin in ("", "123", "1234", "12345", "123456789", "abcdef"):
+            with self.assertRaises(ValueError, msg=f"PIN '{bad_pin}' should be rejected"):
+                self.mgr.set_pin(bad_pin)
+        # 6 and 8 digit numeric PINs succeed
+        self.mgr.set_pin("123456")
+        self.mgr.set_pin("12345678")
+
     def test_csrf_header_required_and_session_inactivity_timeout(self):
-        self.mgr.set_pin("4829")
+        self.mgr.set_pin("482910")
 
         # Missing CSRF header -> 403 even before session check
         r_no_csrf = self.client.post("/api/protected")
@@ -114,7 +123,7 @@ class TestSupervisorAuthManager(unittest.TestCase):
 
         # Unlock with valid PIN
         r_unlock = self.client.post(
-            "/api/auth/unlock", json={"pin": "4829"}, headers=CSRF_HEADERS
+            "/api/auth/unlock", json={"pin": "482910"}, headers=CSRF_HEADERS
         )
         self.assertEqual(r_unlock.status_code, 200)
         self.assertTrue(r_unlock.get_json()["auth"]["unlocked"])
@@ -142,9 +151,9 @@ class TestSupervisorAuthManager(unittest.TestCase):
         self.assertEqual(r_exp.status_code, 401)
 
     def test_explicit_lock_revokes_session(self):
-        self.mgr.set_pin("1357")
+        self.mgr.set_pin("135790")
         self.assertEqual(
-            self.client.post("/api/auth/unlock", json={"pin": "1357"}, headers=CSRF_HEADERS).status_code,
+            self.client.post("/api/auth/unlock", json={"pin": "135790"}, headers=CSRF_HEADERS).status_code,
             200,
         )
         self.assertEqual(
@@ -154,41 +163,109 @@ class TestSupervisorAuthManager(unittest.TestCase):
             self.client.post("/api/protected", headers=CSRF_HEADERS).status_code, 401
         )
 
-    def test_rate_limit_five_failures_locks_out_for_60s(self):
-        self.mgr.set_pin("90210")
+    def test_escalating_per_ip_lockout_60s_5m_30m(self):
+        """Fix 3: Repeated lockouts escalate per IP: 60s -> 300s (5m) -> 1800s (30m)."""
+        self.mgr.set_pin("902100")
 
-        for attempt in range(4):
-            r = self.client.post(
-                "/api/auth/unlock", json={"pin": "00000"}, headers=CSRF_HEADERS
+        def trigger_five_failures(remote_addr="192.168.1.50"):
+            for attempt in range(4):
+                r = self.client.post(
+                    "/api/auth/unlock",
+                    json={"pin": "000000"},
+                    headers=CSRF_HEADERS,
+                    environ_base={"REMOTE_ADDR": remote_addr},
+                )
+                self.assertEqual(r.status_code, 401, f"Attempt {attempt + 1} should return 401")
+            return self.client.post(
+                "/api/auth/unlock",
+                json={"pin": "000000"},
+                headers=CSRF_HEADERS,
+                environ_base={"REMOTE_ADDR": remote_addr},
             )
-            self.assertEqual(r.status_code, 401, f"Attempt {attempt + 1} should return 401")
 
-        # 5th failure triggers 60s lockout
-        r5 = self.client.post(
-            "/api/auth/unlock", json={"pin": "00000"}, headers=CSRF_HEADERS
-        )
-        self.assertEqual(r5.status_code, 429)
-        self.assertEqual(r5.get_json()["code"], "LOCKED_OUT")
-        self.assertGreaterEqual(r5.get_json()["lockout_remaining_s"], 59)
+        # Tier 1: 60s lockout
+        r1 = trigger_five_failures("192.168.1.50")
+        self.assertEqual(r1.status_code, 429)
+        self.assertEqual(r1.get_json()["lockout_remaining_s"], 60)
 
-        # Even the right PIN is blocked during the 60s lockout
+        # Even valid PIN blocked during 60s lockout
         self.clock.advance(30)
-        r_blocked = self.client.post(
-            "/api/auth/unlock", json={"pin": "90210"}, headers=CSRF_HEADERS
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/unlock",
+                json={"pin": "902100"},
+                headers=CSRF_HEADERS,
+                environ_base={"REMOTE_ADDR": "192.168.1.50"},
+            ).status_code,
+            429,
         )
-        self.assertEqual(r_blocked.status_code, 429)
 
-        # After 60s elapses, right PIN succeeds
-        self.clock.advance(31)
-        r_ok = self.client.post(
-            "/api/auth/unlock", json={"pin": "90210"}, headers=CSRF_HEADERS
+        # Another IP is completely unaffected
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/unlock",
+                json={"pin": "902100"},
+                headers=CSRF_HEADERS,
+                environ_base={"REMOTE_ADDR": "192.168.1.99"},
+            ).status_code,
+            200,
         )
-        self.assertEqual(r_ok.status_code, 200)
+
+        # Tier 2: after 60s elapses, 5 more failures escalate to 300s (5 min)
+        self.clock.advance(31)
+        r2 = trigger_five_failures("192.168.1.50")
+        self.assertEqual(r2.status_code, 429)
+        self.assertEqual(r2.get_json()["lockout_remaining_s"], 300)
+
+        # Still locked out after 200s
+        self.clock.advance(200)
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/unlock",
+                json={"pin": "902100"},
+                headers=CSRF_HEADERS,
+                environ_base={"REMOTE_ADDR": "192.168.1.50"},
+            ).status_code,
+            429,
+        )
+
+        # Tier 3: after 300s elapses, 5 more failures escalate to 1800s (30 min)
+        self.clock.advance(101)
+        r3 = trigger_five_failures("192.168.1.50")
+        self.assertEqual(r3.status_code, 429)
+        self.assertEqual(r3.get_json()["lockout_remaining_s"], 1800)
+
+        # Still locked out after 1000s
+        self.clock.advance(1000)
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/unlock",
+                json={"pin": "902100"},
+                headers=CSRF_HEADERS,
+                environ_base={"REMOTE_ADDR": "192.168.1.50"},
+            ).status_code,
+            429,
+        )
+
+        # After 1800s elapses, valid PIN succeeds and resets escalation back to 60s
+        self.clock.advance(801)
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/unlock",
+                json={"pin": "902100"},
+                headers=CSRF_HEADERS,
+                environ_base={"REMOTE_ADDR": "192.168.1.50"},
+            ).status_code,
+            200,
+        )
+        r_reset = trigger_five_failures("192.168.1.50")
+        self.assertEqual(r_reset.status_code, 429)
+        self.assertEqual(r_reset.get_json()["lockout_remaining_s"], 60)
 
     def test_live_pin_reload_on_mtime_change_without_restart(self):
-        self.mgr.set_pin("1111")
+        self.mgr.set_pin("111111")
         self.assertEqual(
-            self.client.post("/api/auth/unlock", json={"pin": "1111"}, headers=CSRF_HEADERS).status_code,
+            self.client.post("/api/auth/unlock", json={"pin": "111111"}, headers=CSRF_HEADERS).status_code,
             200,
         )
 
@@ -198,7 +275,7 @@ class TestSupervisorAuthManager(unittest.TestCase):
             secret_path=self.secret_path,
             time_fn=self.clock,
         )
-        ext_mgr.set_pin("9999")
+        ext_mgr.set_pin("999999")
         # Guarantee distinct mtime_ns even on fast filesystems
         st = os.stat(self.auth_path)
         os.utime(self.auth_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
@@ -209,11 +286,11 @@ class TestSupervisorAuthManager(unittest.TestCase):
         )
         # Old PIN is rejected; new PIN unlocks immediately
         self.assertEqual(
-            self.client.post("/api/auth/unlock", json={"pin": "1111"}, headers=CSRF_HEADERS).status_code,
+            self.client.post("/api/auth/unlock", json={"pin": "111111"}, headers=CSRF_HEADERS).status_code,
             401,
         )
         self.assertEqual(
-            self.client.post("/api/auth/unlock", json={"pin": "9999"}, headers=CSRF_HEADERS).status_code,
+            self.client.post("/api/auth/unlock", json={"pin": "999999"}, headers=CSRF_HEADERS).status_code,
             200,
         )
 
@@ -281,7 +358,7 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             self.assertEqual(r.get_json()["error"], PIN_NOT_CONFIGURED_MSG)
 
         # 2. Configure PIN; while locked, every protected route returns 401
-        self.app_mod.auth_manager.set_pin("5678")
+        self.app_mod.auth_manager.set_pin("567890")
         for method, path, body in protected_routes:
             r = self.client.open(path, method=method, json=body, headers=CSRF_HEADERS)
             self.assertEqual(
@@ -303,12 +380,72 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
 
         # 4. Unlock and verify a state-changing route now succeeds
         self.assertEqual(
-            self.client.post("/api/auth/unlock", json={"pin": "5678"}, headers=CSRF_HEADERS).status_code,
+            self.client.post("/api/auth/unlock", json={"pin": "567890"}, headers=CSRF_HEADERS).status_code,
             200,
         )
         r_ok = self.client.post("/api/toggle_roi", json={"enabled": True}, headers=CSRF_HEADERS)
         self.assertEqual(r_ok.status_code, 200)
 
+    def test_db_write_error_sets_badge_and_reconciles_totals_after_retry(self):
+        """
+        Fix 2 end-to-end: when record_crate_audit fails, /api/status reports db_write_error=True,
+        on-screen totals stay reconciled with SQLite (0 crates), and flushing after DB recovery
+        commits the queued crate and clears the badge.
+        """
+        sl = self.app_mod.shift_logger
+        # Simulate optimistic increment in counting_engine followed by DB write failure
+        with self.app_mod.counting_lock:
+            self.app_mod.counting_engine.total_counted_crates += 1
+            self.app_mod.counting_engine.total_counted_pouches += 20
+
+        with sl._connect() as conn:
+            conn.execute(
+                """
+                CREATE TRIGGER app_block_writes
+                BEFORE INSERT ON crate_audits
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated_io_error');
+                END;
+                """
+            )
+
+        ev = {
+            "crate_type": "crate",
+            "pouch_count": 20,
+            "pouch_green": 20,
+            "pouch_orange": 0,
+            "pouch_purple": 0,
+            "track_id": 42,
+            "confidence": 0.94,
+            "expected_pouches": 20,
+            "low_confidence": False,
+        }
+        ok = self.app_mod.persist_crossed_crate_event(ev)
+        self.assertFalse(ok)
+
+        status = self.client.get("/api/status").get_json()
+        self.assertTrue(status["db_health"]["db_write_error"])
+        self.assertEqual(status["db_health"]["pending_count"], 1)
+        # Displayed totals stay reconciled with SQLite (0, not 1!)
+        self.assertEqual(status["total_counted_crates"], sl.get_active_shift()["total_crates"])
+        self.assertEqual(status["total_counted_pouches"], sl.get_active_shift()["total_pouches"])
+
+        # Remove trigger (DB recovers) and trigger retry flush
+        with sl._connect() as conn:
+            conn.execute("DROP TRIGGER app_block_writes")
+
+        flush_res = self.app_mod.flush_pending_crate_audits()
+        self.assertTrue(flush_res["ok"])
+        self.assertEqual(flush_res["flushed"], 1)
+
+        status_after = self.client.get("/api/status").get_json()
+        self.assertFalse(status_after["db_health"]["db_write_error"])
+        self.assertEqual(status_after["db_health"]["pending_count"], 0)
+        self.assertEqual(status_after["total_counted_crates"], 1)
+        self.assertEqual(status_after["total_counted_pouches"], 20)
+        self.assertEqual(status_after["total_counted_crates"], sl.get_active_shift()["total_crates"])
+
 
 if __name__ == "__main__":
     unittest.main()
+

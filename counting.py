@@ -11,7 +11,7 @@ Zero Flask, OpenCV drawing, or module-global state — 100% deterministic & unit
 from __future__ import annotations
 
 import math
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 DEFAULT_EXPECTED_POUCHES = 20
@@ -19,6 +19,29 @@ DEFAULT_MARGIN_RATIO = 0.02
 DEFAULT_HISTORY_MAXLEN = 15
 DEFAULT_MIN_CONFIDENT_FRAMES = 3
 DEFAULT_PRUNE_AFTER_S = 60.0
+DEFAULT_ID_SWITCH_DEDUP_WINDOW_S = 2.0
+DEFAULT_ID_SWITCH_IOU_THRESHOLD = 0.5
+DEFAULT_RECENT_COUNTED_MAXLEN = 32
+
+
+def bbox_iou(
+    box_a: Sequence[float],
+    box_b: Sequence[float],
+) -> float:
+    """Compute Intersection-over-Union (IoU) between two [x1, y1, x2, y2] boxes."""
+    ax1, ay1, ax2, ay2 = float(box_a[0]), float(box_a[1]), float(box_a[2]), float(box_a[3])
+    bx1, by1, bx2, by2 = float(box_b[0]), float(box_b[1]), float(box_b[2]), float(box_b[3])
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    inter = (ix2 - ix1) * (iy2 - iy1)
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter
+    return (inter / union) if union > 0.0 else 0.0
 
 
 def classify_crate_fill(pouch_count: int, expected: int = DEFAULT_EXPECTED_POUCHES) -> str:
@@ -188,6 +211,10 @@ class CrateCountingEngine:
         history_maxlen: int = DEFAULT_HISTORY_MAXLEN,
         min_confident_frames: int = DEFAULT_MIN_CONFIDENT_FRAMES,
         prune_after_s: float = DEFAULT_PRUNE_AFTER_S,
+        id_switch_dedup_window_s: float = DEFAULT_ID_SWITCH_DEDUP_WINDOW_S,
+        id_switch_iou_threshold: float = DEFAULT_ID_SWITCH_IOU_THRESHOLD,
+        recent_counted_maxlen: int = DEFAULT_RECENT_COUNTED_MAXLEN,
+        incoming_side: str = "auto",
         initial_total_crates: int = 0,
         initial_total_pouches: int = 0,
         initial_last_crate: Optional[Dict[str, Any]] = None,
@@ -197,6 +224,11 @@ class CrateCountingEngine:
         self.history_maxlen = max(1, int(history_maxlen))
         self.min_confident_frames = max(1, int(min_confident_frames))
         self.prune_after_s = float(prune_after_s)
+        self.id_switch_dedup_window_s = float(id_switch_dedup_window_s)
+        self.id_switch_iou_threshold = float(id_switch_iou_threshold)
+        self.recent_counted_maxlen = max(4, int(recent_counted_maxlen))
+        self.incoming_side = str(incoming_side).lower()  # "above", "below", or "auto"
+        self._inferred_incoming_side: str = "below" if self.incoming_side == "below" else "above"
 
         self.total_counted_crates: int = int(initial_total_crates)
         self.total_counted_pouches: int = int(initial_total_pouches)
@@ -205,6 +237,8 @@ class CrateCountingEngine:
         self.track_last_seen: Dict[int, float] = {}
         self.track_histories: Dict[int, Deque[Tuple[int, int, int, int]]] = {}
         self.counted_crate_track_ids: Set[int] = set()
+        # Bounded buffer of recently counted crate boxes: tid -> (bbox, last_seen_time)
+        self.recent_counted_crates: "OrderedDict[int, Tuple[Tuple[float, float, float, float], float]]" = OrderedDict()
 
         self.last_audit_status: str = "AWAITING CRATE"
         self.last_audit_class: str = "badge-warn"
@@ -216,6 +250,61 @@ class CrateCountingEngine:
                 pouch_count=int(initial_last_crate.get("pouch_count", 0)),
                 expected_pouches=int(initial_last_crate.get("expected_pouches", self.expected_pouches)),
                 low_confidence=bool(initial_last_crate.get("low_confidence", 0)),
+            )
+
+    def _record_counted_box(
+        self,
+        tid: int,
+        bbox: Sequence[float],
+        now_time: float,
+    ) -> None:
+        """Record or refresh a counted crate's latest bounding box and last-seen timestamp."""
+        box_t = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+        self.recent_counted_crates[tid] = (box_t, float(now_time))
+        self.recent_counted_crates.move_to_end(tid)
+        while len(self.recent_counted_crates) > self.recent_counted_maxlen:
+            self.recent_counted_crates.popitem(last=False)
+
+    def _matches_recent_counted_crate(
+        self,
+        bbox: Sequence[float],
+        now_time: float,
+    ) -> bool:
+        """
+        Return True if any already-counted crate was last seen within
+        `id_switch_dedup_window_s` (default 2.0 s) with bbox IoU > `id_switch_iou_threshold` (0.5).
+        Prevents ByteTrack ID-switch jitter on the tripwire from double-counting a crate.
+        """
+        for other_box, last_seen in self.recent_counted_crates.values():
+            if (now_time - last_seen) <= self.id_switch_dedup_window_s:
+                if bbox_iou(bbox, other_box) > self.id_switch_iou_threshold:
+                    return True
+        return False
+
+    def _is_on_incoming_side(self, cy: float, line_y: float) -> bool:
+        side = self._inferred_incoming_side if self.incoming_side == "auto" else self.incoming_side
+        if side == "below":
+            return cy > line_y
+        return cy < line_y
+
+    def sync_committed_totals(
+        self,
+        total_crates: int,
+        total_pouches: int,
+        last_crate: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """
+        Reconcile on-screen shift totals strictly against SQLite's committed shift record.
+        Preserves all active track/dedup state so no in-flight crate is recounted.
+        """
+        self.total_counted_crates = int(total_crates)
+        self.total_counted_pouches = int(total_pouches)
+        if last_crate is not None:
+            self.set_last_crossed_crate(
+                crate_code=last_crate.get("crate_code"),
+                pouch_count=int(last_crate.get("pouch_count", 0)),
+                expected_pouches=int(last_crate.get("expected_pouches", self.expected_pouches)),
+                low_confidence=bool(last_crate.get("low_confidence", 0)),
             )
 
     def set_last_crossed_crate(
@@ -262,6 +351,7 @@ class CrateCountingEngine:
         self.track_last_seen.clear()
         self.track_histories.clear()
         self.counted_crate_track_ids.clear()
+        self.recent_counted_crates.clear()
         self.last_crossed_crate = None
         if last_crate:
             self.set_last_crossed_crate(
@@ -348,47 +438,66 @@ class CrateCountingEngine:
                     self.track_histories[tid] = hist
                 hist.append((cur_total, cur_green, cur_orange, cur_purple))
 
+                if already_crossed:
+                    # Keep latest box/timestamp fresh while this counted crate remains in view
+                    self._record_counted_box(tid, bbox, float(now_time))
+
                 prev_pos = self.track_prev_positions.get(tid)
                 if prev_pos is not None:
                     _, prev_cy = prev_pos
-                    crossed_now = (prev_cy < line_y <= cy) or (prev_cy > line_y >= cy)
+                    crossed_down = prev_cy < line_y <= cy
+                    crossed_up = prev_cy > line_y >= cy
+                    crossed_now = crossed_down or crossed_up
                     if crossed_now and not already_crossed:
-                        self.counted_crate_track_ids.add(tid)
-                        already_crossed = True
+                        # Guard against ByteTrack ID-switch jitter on a stationary/slow crate:
+                        # reject if an already-counted crate was last seen within 2s with IoU > 0.5.
+                        if self._matches_recent_counted_crate(bbox, float(now_time)):
+                            self.counted_crate_track_ids.add(tid)
+                            self._record_counted_box(tid, bbox, float(now_time))
+                            already_crossed = True
+                        else:
+                            # Update inferred incoming side only on genuine crossings
+                            if self.incoming_side == "auto":
+                                self._inferred_incoming_side = "above" if crossed_down else "below"
 
-                        observed_frames = len(hist)
-                        mode_total, mode_g, mode_o, mode_p = compute_mode_counts(hist)
-                        low_conf = observed_frames < self.min_confident_frames
+                            self.counted_crate_track_ids.add(tid)
+                            self._record_counted_box(tid, bbox, float(now_time))
+                            already_crossed = True
 
-                        self.total_counted_crates += 1
-                        if detect_pouches:
-                            self.total_counted_pouches += mode_total
+                            observed_frames = len(hist)
+                            mode_total, mode_g, mode_o, mode_p = compute_mode_counts(hist)
+                            low_conf = observed_frames < self.min_confident_frames
 
-                        provisional_code = f"CRATE-{self.total_counted_crates:04d}"
-                        self.set_last_crossed_crate(
-                            crate_code=provisional_code,
-                            pouch_count=mode_total,
-                            expected_pouches=self.expected_pouches,
-                            low_confidence=low_conf,
-                        )
+                            self.total_counted_crates += 1
+                            if detect_pouches:
+                                self.total_counted_pouches += mode_total
 
-                        crossed_events.append({
-                            "track_id": tid,
-                            "crate_type": item.get("obj_name", "crate"),
-                            "confidence": float(item.get("conf", 0.0)),
-                            "pouch_count": mode_total,
-                            "pouch_green": mode_g,
-                            "pouch_orange": mode_o,
-                            "pouch_purple": mode_p,
-                            "expected_pouches": self.expected_pouches,
-                            "fill_status": classify_crate_fill(mode_total, self.expected_pouches),
-                            "observed_frames": observed_frames,
-                            "low_confidence": low_conf,
-                        })
+                            provisional_code = f"CRATE-{self.total_counted_crates:04d}"
+                            self.set_last_crossed_crate(
+                                crate_code=provisional_code,
+                                pouch_count=mode_total,
+                                expected_pouches=self.expected_pouches,
+                                low_confidence=low_conf,
+                            )
+
+                            crossed_events.append({
+                                "track_id": tid,
+                                "crate_type": item.get("obj_name", "crate"),
+                                "confidence": float(item.get("conf", 0.0)),
+                                "pouch_count": mode_total,
+                                "pouch_green": mode_g,
+                                "pouch_orange": mode_o,
+                                "pouch_purple": mode_p,
+                                "expected_pouches": self.expected_pouches,
+                                "fill_status": classify_crate_fill(mode_total, self.expected_pouches),
+                                "observed_frames": observed_frames,
+                                "low_confidence": low_conf,
+                            })
 
                 self.track_prev_positions[tid] = (cx, cy)
 
-            if not already_crossed:
+            # Only consider uncounted crates on the incoming side of the tripwire
+            if not already_crossed and self._is_on_incoming_side(cy, line_y):
                 approaching_candidates.append((abs(cy - line_y), cur_total))
 
             per_crate_counts.append({
@@ -429,3 +538,4 @@ class CrateCountingEngine:
             "total_counted_pouches": self.total_counted_pouches,
             "active_tracks_count": len(self.track_last_seen),
         }
+

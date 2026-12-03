@@ -184,7 +184,7 @@ python milma_counter.py --demo
 ## Deployment
 
 - **Power-Loss & Storage Durability:** SQLite WAL runs with `PRAGMA synchronous=FULL`, and configuration files use `tmp + fsync + os.replace`. For 24/7 plant-floor reliability across generator switchovers, deploy the Raspberry Pi 5 with a **UPS HAT or inline DC UPS** and prefer **USB/NVMe SSD boot** over a consumer microSD card to eliminate flash wear and sudden power-loss filesystem corruption.
-- **Supervisor Access Control:** Before opening the dashboard on the plant LAN, set a supervisor PIN (`4–8` digits) directly on the Pi:
+- **Supervisor Access Control:** Before opening the dashboard on the plant LAN, set a supervisor PIN (`6–8` digits) directly on the Pi:
   ```bash
   sudo python3 app.py --set-pin
   ```

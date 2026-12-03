@@ -14,11 +14,12 @@ import unittest
 from counting import (
     CrateCountingEngine,
     assign_pouches_to_crates,
+    bbox_iou,
     classify_crate_fill,
     compute_mode_counts,
     format_crate_verdict,
 )
-from shift_logger import ShiftLogger
+from shift_logger import CrateAuditRetryQueue, ShiftLogger
 from white_balance import WhiteBalanceStore
 
 
@@ -262,6 +263,92 @@ class TestCrateCountingEngine(unittest.TestCase):
         self.assertNotIn(99, eng.track_histories)
         self.assertNotIn(99, eng.track_last_seen)
 
+    def test_id_switch_jitter_on_tripwire_does_not_double_count(self):
+        """
+        Fix 1: tid 1 crosses line_y=500 to y=505; conveyor stops and ByteTrack reassigns
+        the crate to tid 7 which jitters y=503 -> 498 -> 502 within 2s (IoU > 0.5).
+        Must reject the duplicate crossing so total_counted_crates == 1.
+        """
+        eng = CrateCountingEngine()
+        line_y = 500
+        t = 100.0
+
+        # tid 1 approaches and crosses at y=505
+        for cy in (460, 485, 505):
+            c = _crate(1, 200, cy - 80, 420, cy + 80)
+            ps = _pouches_in_box(200, cy - 80, 420, cy + 80, 20)
+            eng.process_frame([c], ps, line_y=line_y, now_time=t)
+            t += 0.1
+        self.assertEqual(eng.total_counted_crates, 1)
+
+        # ByteTrack ID switch: tid 1 disappears, tid 7 appears at same box and jitters 503 -> 498 -> 502
+        for cy in (503, 498, 502):
+            c = _crate(7, 200, cy - 80, 420, cy + 80)
+            ps = _pouches_in_box(200, cy - 80, 420, cy + 80, 20)
+            eng.process_frame([c], ps, line_y=line_y, now_time=t)
+            t += 0.1
+        self.assertEqual(eng.total_counted_crates, 1)
+        self.assertEqual(eng.total_counted_pouches, 20)
+
+        # Verify IoU helper sanity and that a distinct crate arriving 3s later still counts normally
+        self.assertGreater(bbox_iou((200, 425, 420, 585), (200, 423, 420, 583)), 0.5)
+        t += 3.0
+        for cy in (440, 480, 520):
+            c = _crate(12, 200, cy - 80, 420, cy + 80)
+            ps = _pouches_in_box(200, cy - 80, 420, cy + 80, 19)
+            eng.process_frame([c], ps, line_y=line_y, now_time=t)
+            t += 0.1
+        self.assertEqual(eng.total_counted_crates, 2)
+        self.assertEqual(eng.total_counted_pouches, 39)
+
+    def test_approaching_crate_only_considers_incoming_side(self):
+        """
+        Minor fix: only uncounted crates on the incoming side of the tripwire are eligible
+        for 'approaching crate' (POUCHES IN CRATE).
+        """
+        eng = CrateCountingEngine()
+        line_y = 500
+        t = 10.0
+
+        # Default incoming side is 'above' (cy < line_y): crate already past line_y (cy=580) is ignored
+        past_crate = _crate(1, 200, 500, 420, 660)  # cy=580
+        res = eng.process_frame(
+            [past_crate], _pouches_in_box(200, 500, 420, 660, 15), line_y=line_y, now_time=t
+        )
+        self.assertIsNone(res["approaching_crate_pouches"])
+
+        # Add an incoming crate at cy=410 alongside the outgoing crate -> picks incoming crate (18)
+        t += 0.1
+        incoming_crate = _crate(2, 200, 330, 420, 490)  # cy=410
+        pouches = _pouches_in_box(200, 500, 420, 660, 15) + _pouches_in_box(200, 330, 420, 490, 18)
+        res = eng.process_frame([past_crate, incoming_crate], pouches, line_y=line_y, now_time=t)
+        self.assertEqual(res["approaching_crate_pouches"], 18)
+
+        # Reverse conveyor (bottom -> top): upward crossing infers incoming side = 'below' (cy > line_y)
+        eng_up = CrateCountingEngine()
+        for cy in (560, 520, 480):
+            c = _crate(10, 200, cy - 80, 420, cy + 80)
+            ps = _pouches_in_box(200, cy - 80, 420, cy + 80, 20)
+            eng_up.process_frame([c], ps, line_y=line_y, now_time=t)
+            t += 0.1
+        self.assertEqual(eng_up.total_counted_crates, 1)
+
+        # Now cy=420 (above line) is outgoing (ignored), cy=580 (below line) is incoming (selected)
+        out_top = _crate(11, 200, 340, 420, 500)  # cy=420
+        res_out = eng_up.process_frame(
+            [out_top], _pouches_in_box(200, 340, 420, 500, 12), line_y=line_y, now_time=t
+        )
+        self.assertIsNone(res_out["approaching_crate_pouches"])
+        t += 0.1
+        in_bot = _crate(12, 200, 500, 420, 660)  # cy=580
+        res_in = eng_up.process_frame(
+            [out_top, in_bot],
+            _pouches_in_box(200, 340, 420, 500, 12) + _pouches_in_box(200, 500, 420, 660, 17),
+            line_y=line_y,
+            now_time=t,
+        )
+        self.assertEqual(res_in["approaching_crate_pouches"], 17)
+
 
 class TestShiftLoggerDurability(unittest.TestCase):
     def test_synchronous_full_enabled_on_shift_and_wb_connections(self):
@@ -366,6 +453,87 @@ class TestShiftLoggerDurability(unittest.TestCase):
             csv_txt = sl.export_shift_csv()
             self.assertIn("Low Confidence", csv_txt)
             self.assertIn("YES", csv_txt)
+
+    def test_retry_queue_persists_with_fsync_and_reconciles_totals_on_recovery(self):
+        """
+        Fix 2: Failed record_crate_audit enqueues into bounded JSON retry queue with fsync,
+        flags db_write_error=True, survives reload, and reconciles cleanly once DB recovers.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "milma.db")
+            q_path = os.path.join(tmpdir, "pending_crate_audits.json")
+            sl = ShiftLogger(db_path)
+            rq = CrateAuditRetryQueue(queue_path=q_path, max_size=2)
+
+            self.assertFalse(rq.get_status()["db_write_error"])
+
+            # Force DB write failure with a trigger
+            with sl._connect() as conn:
+                conn.execute(
+                    """
+                    CREATE TRIGGER block_writes
+                    BEFORE INSERT ON crate_audits
+                    BEGIN
+                        SELECT RAISE(ABORT, 'disk_full_simulated');
+                    END;
+                    """
+                )
+
+            ev1 = {
+                "crate_type": "crate",
+                "pouch_count": 20,
+                "pouch_green": 10,
+                "pouch_orange": 10,
+                "pouch_purple": 0,
+                "track_id": 1,
+                "confidence": 0.92,
+                "expected_pouches": 20,
+                "low_confidence": False,
+            }
+            ev2 = dict(ev1, track_id=2, pouch_count=18, pouch_orange=8)
+            ev3 = dict(ev1, track_id=3, pouch_count=19, pouch_orange=9)
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                sl.record_crate_audit(**{k: ev1[k] for k in ev1})
+            rq.enqueue(ev1, error_msg="disk_full_simulated")
+            rq.enqueue(ev2, error_msg="disk_full_simulated")
+            # Bounded max_size=2 -> enqueueing 3rd drops oldest and records dropped_count=1
+            rq.enqueue(ev3, error_msg="disk_full_simulated")
+
+            st = rq.get_status()
+            self.assertTrue(st["db_write_error"])
+            self.assertEqual(st["pending_count"], 2)
+            self.assertEqual(st["dropped_count"], 1)
+            self.assertTrue(os.path.exists(q_path))
+
+            # DB still has 0 crates -> on-screen totals stay reconciled at 0 while error badge shows
+            self.assertEqual(sl.get_active_shift()["total_crates"], 0)
+
+            # Simulate restart/power-cut: fresh queue loads the 2 persisted items from disk
+            rq_reloaded = CrateAuditRetryQueue(queue_path=q_path, max_size=2)
+            self.assertEqual(rq_reloaded.get_status()["pending_count"], 2)
+            self.assertTrue(rq_reloaded.get_status()["db_write_error"])
+
+            # Still failing -> flush leaves both queued
+            res_fail = rq_reloaded.flush(sl)
+            self.assertFalse(res_fail["ok"])
+            self.assertEqual(res_fail["flushed"], 0)
+            self.assertEqual(res_fail["remaining"], 2)
+
+            # DB recovers (drop blocking trigger) -> flush commits both and clears DB WRITE ERROR
+            with sl._connect() as conn:
+                conn.execute("DROP TRIGGER block_writes")
+
+            res_ok = rq_reloaded.flush(sl)
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["flushed"], 2)
+            self.assertEqual(res_ok["remaining"], 0)
+            self.assertFalse(rq_reloaded.get_status()["db_write_error"])
+
+            # DB totals match the 2 flushed crates (18 + 19 = 37 pouches)
+            sh = sl.get_active_shift()
+            self.assertEqual(sh["total_crates"], 2)
+            self.assertEqual(sh["total_pouches"], 37)
 
 
 if __name__ == "__main__":

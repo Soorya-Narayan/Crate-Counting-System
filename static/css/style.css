@@ -485,6 +485,20 @@ button, input, select, textarea {
     color: #cbd5e1;
 }
 
+.db-error-badge {
+    margin-top: 6px;
+    width: 100%;
+    text-align: center;
+    padding: 5px 8px;
+    border-radius: 5px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    background: rgba(220, 38, 38, 0.22);
+    border: 1px solid rgba(255, 77, 109, 0.85);
+    color: #ff4d6d;
+}
+
 /* 2x2 Industrial Counter Tiles */
 .kpi-grid-2x2 {
     display: grid;

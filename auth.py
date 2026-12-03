@@ -39,7 +39,8 @@ logger = logging.getLogger("MilmaVision.Auth")
 CSRF_HEADER_NAME = "X-Requested-With"
 CSRF_HEADER_VALUE = "VisionHMI"
 PIN_NOT_CONFIGURED_MSG = "Supervisor PIN not configured — run python app.py --set-pin"
-PIN_REGEX = re.compile(r"^\d{4,8}$")
+PIN_REGEX = re.compile(r"^\d{6,8}$")
+DEFAULT_LOCKOUT_SCHEDULE_S: Tuple[int, ...] = (60, 300, 1800)
 PBKDF2_ITERATIONS = 200_000
 DEFAULT_SYSTEMD_UNIT = "/etc/systemd/system/milma-vision.service"
 
@@ -153,9 +154,9 @@ def describe_file_ownership(path: str) -> str:
 
 
 def hash_pin(pin: str, salt: Optional[bytes] = None, iterations: int = PBKDF2_ITERATIONS) -> Dict[str, Any]:
-    """Derives a salted PBKDF2-HMAC-SHA256 hash record for a validated 4-8 digit PIN."""
+    """Derives a salted PBKDF2-HMAC-SHA256 hash record for a validated 6-8 digit PIN."""
     if not PIN_REGEX.match(pin):
-        raise ValueError("Supervisor PIN must be 4 to 8 numeric digits.")
+        raise ValueError("Supervisor PIN must be 6 to 8 numeric digits.")
     salt_bytes = salt if salt is not None else secrets.token_bytes(16)
     dk = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt_bytes, iterations)
     return {
@@ -224,6 +225,7 @@ class SupervisorAuthManager:
         session_timeout_s: int = 900,
         max_failures: int = 5,
         lockout_s: int = 60,
+        lockout_schedule_s: Tuple[int, ...] = DEFAULT_LOCKOUT_SCHEDULE_S,
         time_fn: Callable[[], float] = time.time,
     ):
         self.auth_path = auth_path
@@ -231,12 +233,15 @@ class SupervisorAuthManager:
         self.session_timeout_s = int(session_timeout_s)
         self.max_failures = int(max_failures)
         self.lockout_s = int(lockout_s)
+        self.lockout_schedule_s: Tuple[int, ...] = (
+            tuple(int(s) for s in lockout_schedule_s) if lockout_schedule_s else (self.lockout_s,)
+        )
         self._time = time_fn
 
         self._lock = threading.Lock()
         self._auth_mtime_ns: Optional[int] = None
         self._auth_record: Optional[Dict[str, Any]] = None
-        # ip -> {"failures": int, "locked_until": float}
+        # ip -> {"failures": int, "lockout_count": int, "locked_until": float}
         self._rate_limits: Dict[str, Dict[str, Any]] = {}
 
         self.secret_key = load_or_create_secret_key(self.secret_path)
@@ -344,7 +349,9 @@ class SupervisorAuthManager:
             if record is None:
                 return "NOT_CONFIGURED", 0
 
-            entry = self._rate_limits.setdefault(client_ip, {"failures": 0, "locked_until": 0.0})
+            entry = self._rate_limits.setdefault(
+                client_ip, {"failures": 0, "lockout_count": 0, "locked_until": 0.0}
+            )
             if entry["locked_until"] > now:
                 rem = int((entry["locked_until"] - now) + 0.999)
                 logger.warning(
@@ -352,25 +359,29 @@ class SupervisorAuthManager:
                 )
                 return "LOCKED_OUT", rem
 
-            # Lockout expired -> reset window cleanly before checking new attempt
+            # Lockout expired -> reset failure streak cleanly while preserving lockout_count for escalation
             if entry["locked_until"] > 0.0 and entry["locked_until"] <= now:
                 entry["locked_until"] = 0.0
                 entry["failures"] = 0
 
             if verify_pin_hash(str(pin or ""), record):
                 entry["failures"] = 0
+                entry["lockout_count"] = 0
                 entry["locked_until"] = 0.0
                 logger.info(f"Supervisor session unlocked from {client_ip}.")
                 return "OK", 0
 
             entry["failures"] += 1
             if entry["failures"] >= self.max_failures:
-                entry["locked_until"] = now + self.lockout_s
+                tier_idx = min(int(entry.get("lockout_count", 0)), len(self.lockout_schedule_s) - 1)
+                duration_s = self.lockout_schedule_s[tier_idx]
+                entry["lockout_count"] = int(entry.get("lockout_count", 0)) + 1
+                entry["locked_until"] = now + duration_s
                 logger.warning(
                     f"Supervisor PIN failed {entry['failures']} times from {client_ip} — "
-                    f"locked out for {self.lockout_s}s."
+                    f"escalated lockout #{entry['lockout_count']} for {duration_s}s."
                 )
-                return "LOCKED_OUT", self.lockout_s
+                return "LOCKED_OUT", duration_s
 
             remaining_tries = self.max_failures - entry["failures"]
             logger.warning(
@@ -550,12 +561,12 @@ def run_set_pin_cli(
     service user when invoked via sudo, printing the resulting ownership and mode.
     """
     print("=== Vision HMI Supervisor PIN Setup ===")
-    print("Enter a 4 to 8 digit numeric PIN (no default PIN is ever shipped).")
+    print("Enter a 6 to 8 digit numeric PIN (no default PIN is ever shipped).")
 
     try:
-        pin1 = getpass.getpass("New supervisor PIN (4-8 digits): ").strip()
+        pin1 = getpass.getpass("New supervisor PIN (6-8 digits): ").strip()
         if not PIN_REGEX.match(pin1):
-            print("ERROR: PIN must be 4 to 8 numeric digits (0-9).", file=sys.stderr)
+            print("ERROR: PIN must be 6 to 8 numeric digits (0-9).", file=sys.stderr)
             return 1
         pin2 = getpass.getpass("Confirm supervisor PIN: ").strip()
         if pin1 != pin2:
