@@ -583,6 +583,16 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnWbModeManual) btnWbModeManual.classList.toggle('wb-mode-active', mode === 'MANUAL');
         if (btnWbModeAuto) btnWbModeAuto.classList.toggle('wb-mode-active', mode === 'AUTO');
 
+        if (btnWbLockCurrent && !btnWbLockCurrent.disabled) {
+            if (mode === 'AUTO') {
+                btnWbLockCurrent.textContent = 'Lock Auto WB';
+            } else if (mode === 'MANUAL') {
+                btnWbLockCurrent.textContent = 'Lock Manual';
+            } else {
+                btnWbLockCurrent.textContent = 'Auto & Lock';
+            }
+        }
+
         // Amendment 5: disable Temperature/Tint/RGB sliders whenever mode is LOCKED (or AUTO)
         const allowManualSliders = mode === 'MANUAL';
         wbManualSliders.forEach(({ input, wrap }) => {
@@ -769,21 +779,58 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnWbLockCurrent) {
         btnWbLockCurrent.addEventListener('click', async () => {
-            const name = (wbProfileNameInput && wbProfileNameInput.value.trim()) || 'Line 1 - Locked WB';
-            const res = await fetch('/api/wb/lock_current', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name })
-            });
-            const d = await res.json();
-            if (d.ok && d.profile) {
-                showWbResult(
-                    `Locked current gains as "${d.profile.name}" (R:${Number(d.profile.r_gain).toFixed(2)} G:1.00 B:${Number(d.profile.b_gain).toFixed(2)})`,
-                    false
-                );
-                if (d.profiles) populateWbProfiles(d.profiles, d.wb);
-                if (d.wb) syncWbUI(d.wb);
-                fetchStatus();
+            const mode = (currentWbState && currentWbState.mode) || 'LOCKED';
+            const name = (wbProfileNameInput && wbProfileNameInput.value.trim()) || 'Line 1 - Auto Locked';
+            btnWbLockCurrent.disabled = true;
+
+            try {
+                if (mode === 'LOCKED') {
+                    // One-push Auto Assist -> settle 15 frames -> lock automatically into SQLite
+                    btnWbLockCurrent.textContent = 'Auto Locking...';
+                    showWbResult('Running Auto WB Assist (15 frames) and locking...', false);
+                    const res = await fetch('/api/wb/auto_lock', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name, frames: 15 })
+                    });
+                    const d = await res.json();
+                    if (!res.ok || !d.ok) {
+                        showWbResult(d.error || 'Auto & Lock failed.', true);
+                    } else {
+                        showWbResult(
+                            `AUTO LOCKED "${d.profile.name}" (${d.frames_used} frames) | ` +
+                            `Gains R:${Number(d.r_gain).toFixed(2)} G:1.00 B:${Number(d.b_gain).toFixed(2)}`,
+                            false
+                        );
+                        if (d.profiles) populateWbProfiles(d.profiles, d.wb);
+                        if (d.wb) syncWbUI(d.wb);
+                        fetchStatus();
+                    }
+                } else {
+                    // Freeze live AUTO (or MANUAL) gains immediately into a LOCKED SQLite profile
+                    btnWbLockCurrent.textContent = 'Locking...';
+                    const res = await fetch('/api/wb/lock_current', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name })
+                    });
+                    const d = await res.json();
+                    if (d.ok && d.profile) {
+                        showWbResult(
+                            `LOCKED "${d.profile.name}" | ` +
+                            `Gains R:${Number(d.profile.r_gain).toFixed(2)} G:1.00 B:${Number(d.profile.b_gain).toFixed(2)}`,
+                            false
+                        );
+                        if (d.profiles) populateWbProfiles(d.profiles, d.wb);
+                        if (d.wb) syncWbUI(d.wb);
+                        fetchStatus();
+                    }
+                }
+            } catch (e) {
+                showWbResult(`Lock WB failed: ${e.message}`, true);
+            } finally {
+                btnWbLockCurrent.disabled = false;
+                if (currentWbState) syncWbUI(currentWbState);
             }
         });
     }

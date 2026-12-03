@@ -1472,7 +1472,7 @@ def api_wb_lock_current():
     """Freezes the current AUTO (or MANUAL) WB gains into a saved LOCKED SQLite profile."""
     global wb_state
     data = request.json or {}
-    profile_name = str(data.get("name", "")).strip() or f"Locked Auto – {time.strftime('%H:%M')}"
+    profile_name = str(data.get("name", "")).strip() or f"Auto Locked - {time.strftime('%H:%M')}"
 
     with wb_lock:
         mode = wb_state.get("mode", "LOCKED")
@@ -1491,6 +1491,76 @@ def api_wb_lock_current():
 
     return jsonify({
         "ok": True,
+        "profile": saved,
+        "wb": _get_wb_badge_summary(),
+        "profiles": wb_store.list_profiles(),
+    })
+
+
+@app.route('/api/wb/auto_lock', methods=['POST'])
+def api_wb_auto_lock():
+    """
+    One-push Auto WB Assist -> Lock:
+      - Samples N raw pre-WB frames (default 15, using Belt ROI if configured or full frame),
+      - Estimates illuminant with Shades-of-Grey (p=6, excluding raw 8-bit >=250 and <20),
+      - Averages the estimates, saves as a named SQLite profile, and locks into LOCKED mode.
+    """
+    global _calib_job, wb_state, wb_auto_gains
+    data = request.json or {}
+    n_frames = max(1, min(30, int(data.get("frames", 15))))
+    profile_name = str(data.get("name", "")).strip() or f"Auto Locked - {time.strftime('%H:%M')}"
+
+    with wb_lock:
+        auto_roi = wb_state.get("auto_roi")
+    roi = list(auto_roi) if (isinstance(auto_roi, list) and len(auto_roi) == 4) else [0.0, 0.0, 1.0, 1.0]
+
+    ev = threading.Event()
+    job = {"roi": [float(v) for v in roi], "target_frames": n_frames, "patches": [], "event": ev, "is_linear_input": True}
+    with _calib_lock:
+        _calib_job = job
+
+    ev.wait(timeout=3.5)
+
+    with _calib_lock:
+        frames = list(job["patches"])
+        is_linear = bool(job["is_linear_input"])
+        _calib_job = None
+
+    if not frames:
+        return jsonify({"ok": False, "error": "No live camera frames received. Confirm the camera is streaming."}), 503
+
+    estimates = []
+    for f in frames:
+        est = estimate_shades_of_grey(f, is_linear_input=is_linear, p=6, roi_norm=None)
+        if est is not None:
+            estimates.append(est)
+
+    if not estimates:
+        return jsonify({"ok": False, "error": "Could not estimate Auto WB (scene too dark or clipped). Adjust Exposure and retry."}), 400
+
+    mean_r = float(np.mean([e[0] for e in estimates]))
+    mean_b = float(np.mean([e[2] for e in estimates]))
+    r_g, g_g, b_g = normalize_gains(mean_r, 1.0, mean_b)
+
+    saved = wb_store.save_profile(
+        name=profile_name,
+        r_gain=r_g,
+        g_gain=g_g,
+        b_gain=b_g,
+        exposure_ms=baumer_exposure_ms,
+        patch_roi=roi if auto_roi else None,
+        source="auto_locked",
+    )
+    with wb_lock:
+        wb_auto_gains = (r_g, g_g, b_g)
+        wb_state = wb_store.update_state(mode="LOCKED", active_profile_id=saved["id"])
+
+    return jsonify({
+        "ok": True,
+        "frames_used": len(estimates),
+        "r_gain": r_g,
+        "g_gain": g_g,
+        "b_gain": b_g,
         "profile": saved,
         "wb": _get_wb_badge_summary(),
         "profiles": wb_store.list_profiles(),

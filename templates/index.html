@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/style.css?v=2.5">
+    <link rel="stylesheet" href="/static/css/style.css?v=2.6">
 </head>
 <body>
     <!-- Minimalist Industrial Boot / Refresh Splash Screen -->
@@ -179,12 +179,12 @@
                                 <button id="btnWbModeLocked" class="btn btn-compact active" data-wb-mode="LOCKED" title="Production mode: locked to saved SQLite calibration profile">Locked</button>
                                 <button id="btnWbModeManual" class="btn btn-compact" data-wb-mode="MANUAL" title="Manual R/G/B gains and Temperature/Tint sliders">Manual</button>
                                 <button id="btnWbModeAuto" class="btn btn-compact" data-wb-mode="AUTO" title="Assist only: Shades-of-Grey p=6 with temporal EMA smoothing">Auto (Assist)</button>
+                                <button id="btnWbLockCurrent" class="btn btn-compact" title="Lock Auto Assist WB into a saved LOCKED profile (or run one-push Auto &amp; Lock)">Auto &amp; Lock</button>
                             </div>
                             <div class="wb-profile-group">
                                 <select id="wbProfileSelect" class="wb-select font-mono" title="Select Saved Calibration Profile">
                                     <option value="">Uncalibrated (Neutral 1,1,1)</option>
                                 </select>
-                                <button id="btnWbLockCurrent" class="btn btn-compact" title="Freeze current AUTO or MANUAL gains into a saved LOCKED profile">Lock Current</button>
                                 <button id="btnWbDeleteProfile" class="btn btn-compact" title="Delete selected saved WB profile">Delete</button>
                                 <button id="btnWbLegacyToggle" class="btn btn-compact" title="Fallback toggle: revert to legacy post-tone colour pipeline">Pipeline: Linear</button>
                             </div>
@@ -378,6 +378,6 @@
     </div>
 
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=2.5"></script>
+    <script src="/static/js/dashboard.js?v=2.6"></script>
 </body>
 </html>
