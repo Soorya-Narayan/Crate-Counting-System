@@ -186,6 +186,8 @@ python milma_counter.py --demo
 - **Engineering Implementation Plan (Markdown):** [Milma_Kottayam_Vision_Counting_Implementation_Plan.md](Milma_Kottayam_Vision_Counting_Implementation_Plan.md)
 - **Official Client Proposal (Word Document):** `Milma_Kottayam_Vision_Counting_Implementation_Plan.docx` (~107 KB)
 - **Printable Presentation Proposal (PDF):** `Milma_Kottayam_Vision_Counting_Implementation_Plan.pdf` (~79 KB)
+- **Field Engineering Report (Metal Case Faraday Cage & Dual-Gigabit Fix):** [docs/FARADAY_CAGE_NETWORK_RESOLUTION.md](docs/FARADAY_CAGE_NETWORK_RESOLUTION.md)
+- **Hailo-8L HEF Compilation Guide:** [docs/HAILO_COMPILATION_GUIDE.md](docs/HAILO_COMPILATION_GUIDE.md)
 
 ---
 
