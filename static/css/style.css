@@ -35,9 +35,10 @@
     --status-warn: #fbbf24;
     --status-fail: #ff4d6d;
 
-    --font-heading: 'Outfit', sans-serif;
-    --font-body: 'Inter', sans-serif;
-    --font-mono: 'JetBrains Mono', monospace;
+    --font-sf: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Helvetica Neue', system-ui, sans-serif;
+    --font-heading: var(--font-sf);
+    --font-body: var(--font-sf);
+    --font-mono: var(--font-sf);
 }
 
 * {
@@ -57,6 +58,13 @@ html, body {
         linear-gradient(90deg, rgba(0, 229, 255, 0.025) 1px, transparent 1px);
     background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
     color: var(--text-primary);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+}
+
+button, input, select, textarea {
     font-family: var(--font-body);
 }
 
