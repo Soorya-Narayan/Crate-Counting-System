@@ -349,9 +349,10 @@ class BaumerCamera:
 
             effective_host = self.get_effective_host_ip()
             # pyGigEVision's _FrameBuffer.missing_packets() treats any not-yet-arrived packet
-            # as missing once age > initial_packet_timeout. Keep timeout > full-frame transfer
-            # time so in-flight packets never trigger spurious PACKETRESEND storms.
-            resend_grace_s = max(0.065, round((self.estimated_transfer_time_ms * 1.45) / 1000.0, 3))
+            # as missing once age > initial_packet_timeout. Keep timeout comfortably above
+            # full-frame transfer time (while well under frame_retention=400ms) so in-flight
+            # tail packets never trigger spurious PACKETRESEND bursts.
+            resend_grace_s = max(0.095, round((self.estimated_transfer_time_ms * 2.0) / 1000.0, 3))
             print(
                 f"Configuring Stream Channel 0 -> Host IP {effective_host} "
                 f"(max_queue={self.max_queue}, resend_grace={resend_grace_s*1000:.0f}ms)..."
