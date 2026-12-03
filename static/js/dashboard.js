@@ -83,6 +83,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const clockEl = document.getElementById('clockDisplay');
     const telemetryFps = document.getElementById('telemetryFps');
     const telemetryExp = document.getElementById('telemetryExp');
+    const telemetryStreamStats = document.getElementById('telemetryStreamStats');
 
     // Lens & Colour Correction Sliders (inside Options tab)
     const exposureRange = document.getElementById('exposureRange');
@@ -514,9 +515,18 @@ document.addEventListener('DOMContentLoaded', () => {
             syncAuthUI(data.auth);
         }
 
-        // 1. Options Tab Diagnostics (FPS & Exposure)
+        // 1. Options Tab Diagnostics (FPS, Exposure & Camera Stream Health)
         if (telemetryFps) telemetryFps.textContent = `${(data.fps || 0.0).toFixed(1)} FPS`;
         if (telemetryExp) telemetryExp.textContent = `Exp: ${(data.exposure_ms || 30.0).toFixed(1)} ms`;
+        if (telemetryStreamStats && data.camera_stream) {
+            const cs = data.camera_stream;
+            const streamFps = (cs.measured_fps && cs.measured_fps > 0)
+                ? Number(cs.measured_fps)
+                : Number(cs.configured_fps || 0);
+            const incPerMin = Number(cs.incomplete_per_min || 0).toFixed(1);
+            const qDrops = Number(cs.frames_dropped_queue_full || 0);
+            telemetryStreamStats.textContent = `Stream: ${streamFps.toFixed(1)} fps \u00b7 incomplete ${incPerMin}/min \u00b7 queue drops ${qDrops}`;
+        }
 
         // 3. Active Shift Summary (SQLite WAL)
         if (data.active_shift) {

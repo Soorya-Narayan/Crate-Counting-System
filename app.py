@@ -285,8 +285,19 @@ def _load_exposure_ms() -> float:
     return 30.0
 
 
+def _load_camera_fps() -> float:
+    cfg = _read_camera_config()
+    if "camera_fps" in cfg:
+        try:
+            return max(1.0, min(60.0, float(cfg["camera_fps"])))
+        except Exception:
+            pass
+    return 15.0
+
+
 lens_settings = _load_lens_settings()
 baumer_exposure_ms = _load_exposure_ms()
+baumer_target_fps = _load_camera_fps()
 
 # Conveyor ROI & ByteTrack Tripwire State
 roi_settings = {
@@ -1210,11 +1221,184 @@ def make_baumer_standby_frame(error_msg: str = "") -> np.ndarray:
 
 
 # ==============================================================================
+# BAUMER STREAM HOLD / STANDBY / RECONNECT STATE MACHINE (HARDWARE-FREE TESTABLE)
+# ==============================================================================
+STANDBY_AFTER_NO_FRAME_S = 2.0
+RECONNECT_AFTER_NO_FRAME_S = 4.0
+
+
+class BaumerStreamController:
+    """
+    Manages complete-frame delivery, last-good-frame hold during short gaps (< 2.0 s),
+    time-based standby fallback (>= 2.0 s), and time-based stall reconnect (>= 4.0 s).
+    Guarantees process_fn (YOLO + ByteTrack + counting) is ONLY called on genuinely new,
+    complete frames — never on timeouts or incomplete frames.
+    """
+
+    def __init__(
+        self,
+        standby_after_s: float = STANDBY_AFTER_NO_FRAME_S,
+        reconnect_after_s: float = RECONNECT_AFTER_NO_FRAME_S,
+    ) -> None:
+        self.standby_after_s = float(standby_after_s)
+        self.reconnect_after_s = float(reconnect_after_s)
+        self.last_good_jpeg: Optional[bytes] = None
+        self.last_good_telemetry: Optional[Dict[str, Any]] = None
+        self.last_good_frame_time: Optional[float] = None
+        self.connected_since: Optional[float] = None
+        self.standby_active: bool = False
+        self.dropped_incomplete_count: int = 0
+        self.timeout_count: int = 0
+
+    def mark_connected(self, now_s: float) -> None:
+        self.connected_since = float(now_s)
+
+    def mark_disconnected(self) -> None:
+        self.connected_since = None
+
+    def seconds_since_last_good_frame(self, now_s: float) -> Optional[float]:
+        if self.last_good_frame_time is None:
+            return None
+        return round(max(0.0, float(now_s) - self.last_good_frame_time), 2)
+
+    def step(
+        self,
+        cam: Any,
+        now_s: float,
+        process_fn,
+        standby_fn,
+        encode_fn,
+        timeout: float = 0.4,
+        error_msg: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Execute one acquisition step against `cam` (or None when disconnected).
+        Returns dict:
+          kind: 'new_frame' | 'hold_last_good' | 'standby'
+          jpeg: Optional[bytes]
+          telemetry: Optional[dict]
+          standby_active: bool
+          needs_reconnect: bool
+          is_incomplete: bool
+        """
+        raw_frame = None
+        info = None
+        if cam is not None:
+            raw_frame, info = cam.get_frame(timeout=timeout)
+
+        # Secondary defense: even if a custom/fake camera didn't filter incomplete frames,
+        # reject any frame explicitly flagged incomplete or with missing_packets > 0.
+        is_incomplete = False
+        if isinstance(info, dict):
+            missing = int(info.get("missing_packets", 0) or 0)
+            if (info.get("complete") is False) or (missing > 0):
+                is_incomplete = True
+                raw_frame = None
+
+        if raw_frame is not None:
+            annotated, telemetry = process_fn(raw_frame)
+            jpeg = encode_fn(annotated)
+            if jpeg is not None:
+                self.last_good_jpeg = jpeg
+            self.last_good_telemetry = telemetry
+            self.last_good_frame_time = float(now_s)
+            self.standby_active = False
+            return {
+                "kind": "new_frame",
+                "jpeg": jpeg,
+                "telemetry": telemetry,
+                "standby_active": False,
+                "needs_reconnect": False,
+                "is_incomplete": False,
+            }
+
+        # No complete frame on this call (either incomplete drop, timeout, or disconnected)
+        if is_incomplete:
+            self.dropped_incomplete_count += 1
+        elif cam is not None:
+            self.timeout_count += 1
+
+        ref_t = self.last_good_frame_time if self.last_good_frame_time is not None else self.connected_since
+        gap_s = max(0.0, float(now_s) - ref_t) if ref_t is not None else self.standby_after_s
+        needs_reconnect = (cam is not None) and (ref_t is not None) and (gap_s >= self.reconnect_after_s)
+
+        if self.last_good_jpeg is not None and gap_s < self.standby_after_s:
+            self.standby_active = False
+            return {
+                "kind": "hold_last_good",
+                "jpeg": self.last_good_jpeg,
+                "telemetry": self.last_good_telemetry,
+                "standby_active": False,
+                "needs_reconnect": needs_reconnect,
+                "is_incomplete": is_incomplete,
+            }
+
+        self.standby_active = True
+        standby_frame = standby_fn(error_msg)
+        standby_jpeg = encode_fn(standby_frame)
+        return {
+            "kind": "standby",
+            "jpeg": standby_jpeg,
+            "telemetry": None,
+            "standby_active": True,
+            "needs_reconnect": needs_reconnect,
+            "is_incomplete": is_incomplete,
+        }
+
+
+stream_controller = BaumerStreamController()
+_processing_fps: float = 0.0
+
+
+def _encode_stream_jpeg(annotated_frame: np.ndarray) -> Optional[bytes]:
+    h, w = annotated_frame.shape[:2]
+    if w > 1280:
+        scale = 1280.0 / w
+        stream_frame = cv2.resize(
+            annotated_frame, (1280, int(h * scale)), interpolation=cv2.INTER_LINEAR
+        )
+    else:
+        stream_frame = annotated_frame
+    ret, jpeg = cv2.imencode('.jpg', stream_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return jpeg.tobytes() if ret else None
+
+
+def get_camera_stream_telemetry(now_s: Optional[float] = None) -> Dict[str, Any]:
+    """Build the `/api/status` `camera_stream` telemetry block."""
+    now_m = time.monotonic() if now_s is None else float(now_s)
+    cam = baumer_cam
+    if cam is not None and hasattr(cam, "get_stream_stats"):
+        stats = dict(cam.get_stream_stats())
+    else:
+        stats = {
+            "configured_fps": baumer_target_fps,
+            "frame_rate_capped": False,
+            "measured_fps": 0.0,
+            "packet_delay_ticks": 0,
+            "max_queue": 2,
+            "frames_received": 0,
+            "frames_complete": 0,
+            "frames_incomplete": stream_controller.dropped_incomplete_count,
+            "dropped_incomplete_frames": stream_controller.dropped_incomplete_count,
+            "incomplete_per_min": 0.0,
+            "frames_dropped_queue_full": 0,
+            "queue_drops_per_min": 0.0,
+            "resend_requested": 0,
+            "resend_recovered": 0,
+            "resend_failed": 0,
+        }
+    stats["processing_fps"] = round(float(_processing_fps), 1)
+    stats["seconds_since_last_good_frame"] = stream_controller.seconds_since_last_good_frame(now_m)
+    stats["standby_active"] = bool(stream_controller.standby_active)
+    return stats
+
+
+# ==============================================================================
 # BACKGROUND VIDEO CAPTURE WORKER
 # ==============================================================================
 def video_capture_worker():
     """Continuously fetches frames, enhances lens colors, runs YOLO detection, and feeds stream."""
-    global baumer_cam, baumer_connected, camera_source, latest_jpeg_frame, latest_telemetry, latest_frame_id
+    global baumer_cam, baumer_connected, camera_source, latest_jpeg_frame, latest_telemetry, latest_frame_id, _processing_fps
 
     webcam_cap = None
     fps_count = 0
@@ -1222,12 +1406,21 @@ def video_capture_worker():
     current_fps = 0.0
     baumer_last_error = ""
     last_baumer_attempt = 0.0
-    baumer_empty_streak = 0
+
+    def _process_baumer_raw(raw_frame: np.ndarray):
+        rh, rw = raw_frame.shape[:2]
+        if rw > 1280:
+            raw_frame = cv2.resize(
+                raw_frame, (1280, int(rh * (1280.0 / rw))), interpolation=cv2.INTER_LINEAR
+            )
+        raw_frame = apply_frame_orientation(raw_frame, camera_rotation)
+        _feed_pre_wb_frame(raw_frame, is_linear_input=True)
+        enhanced = enhance_lens_frame(raw_frame, is_linear_input=True)
+        return process_frame_detections(enhanced)
 
     while True:
       try:
         frame = None
-        is_baumer_standby = False
 
         if camera_source == "baumer":
             if webcam_cap is not None:
@@ -1242,15 +1435,20 @@ def video_capture_worker():
                 last_baumer_attempt = now_s
                 cam = None
                 try:
-                    print("Connecting to Baumer VCXG.2-32C at 169.254.123.85...")
-                    cam = BaumerCamera(camera_ip="169.254.123.85", host_ip="169.254.128.78")
+                    print(f"Connecting to Baumer VCXG.2-32C at 169.254.123.85 (target {baumer_target_fps:.1f} FPS)...")
+                    cam = BaumerCamera(
+                        camera_ip="169.254.123.85",
+                        host_ip="169.254.128.78",
+                        target_fps=baumer_target_fps,
+                        max_queue=2,
+                    )
                     cam.connect()
                     cam.set_exposure_time(int(baumer_exposure_ms * 1000))
                     cam.start_stream()
                     baumer_cam = cam
                     baumer_connected = True
-                    baumer_empty_streak = 0
                     baumer_last_error = ""
+                    stream_controller.mark_connected(time.monotonic())
                     print("✓ Baumer camera online and streaming.")
                 except Exception as e:
                     if cam is not None:
@@ -1262,38 +1460,108 @@ def video_capture_worker():
                     logger.warning(f"Baumer connection: {e}")
                     baumer_connected = False
 
-            if baumer_cam is not None and baumer_connected:
-                raw_frame, info = baumer_cam.get_frame(timeout=0.4)
-                if raw_frame is not None:
-                    baumer_empty_streak = 0
-                    # Downsample 3MP (2048x1536) -> 1280x960 BEFORE ISP & YOLO for 2.5x faster Pi 5 FPS
-                    rh, rw = raw_frame.shape[:2]
-                    if rw > 1280:
-                        raw_frame = cv2.resize(
-                            raw_frame, (1280, int(rh * (1280.0 / rw))), interpolation=cv2.INTER_LINEAR
-                        )
-                    raw_frame = apply_frame_orientation(raw_frame, camera_rotation)
-                    _feed_pre_wb_frame(raw_frame, is_linear_input=True)
-                    frame = enhance_lens_frame(raw_frame, is_linear_input=True)
-                else:
-                    baumer_empty_streak += 1
-                    if baumer_empty_streak >= 10:
-                        logger.warning("Baumer stream stalled (>4s no frames) — resetting & auto-reconnecting...")
-                        try:
-                            baumer_cam.disconnect()
-                        except Exception:
-                            pass
-                        baumer_cam = None
-                        baumer_connected = False
-                        baumer_empty_streak = 0
-                        baumer_last_error = "Camera power-cycled or link interrupted — reconnecting..."
-                    time.sleep(0.01)
+            active_cam = baumer_cam if (baumer_cam is not None and baumer_connected) else None
+            step_res = stream_controller.step(
+                cam=active_cam,
+                now_s=time.monotonic(),
+                process_fn=_process_baumer_raw,
+                standby_fn=make_baumer_standby_frame,
+                encode_fn=_encode_stream_jpeg,
+                timeout=0.4,
+                error_msg=baumer_last_error,
+            )
 
-            # If not yet streaming from Baumer, show standby diagnostic screen
-            if frame is None:
-                frame = make_baumer_standby_frame(baumer_last_error)
-                is_baumer_standby = True
+            if step_res["needs_reconnect"] and baumer_cam is not None:
+                logger.warning(
+                    "Baumer stream stalled (>=%.1fs without a complete frame) — resetting & auto-reconnecting...",
+                    RECONNECT_AFTER_NO_FRAME_S,
+                )
+                try:
+                    baumer_cam.disconnect()
+                except Exception:
+                    pass
+                baumer_cam = None
+                baumer_connected = False
+                stream_controller.mark_disconnected()
+                baumer_last_error = "Camera power-cycled or link interrupted — reconnecting..."
+
+            # Update processing FPS ONLY on genuinely new complete frames (never on held/standby frames)
+            now_m = time.monotonic()
+            if step_res["kind"] == "new_frame":
+                fps_count += 1
+            if now_m - fps_timer >= 1.0:
+                current_fps = round(fps_count / (now_m - fps_timer), 1)
+                _processing_fps = current_fps
+                fps_count = 0
+                fps_timer = now_m
+
+            jpeg_bytes = step_res["jpeg"]
+            if jpeg_bytes is not None:
+                try:
+                    active_shift_snap = shift_logger.get_active_shift()
+                except Exception:
+                    active_shift_snap = dict(_last_committed_shift)
+
+                if step_res["kind"] == "standby":
+                    telemetry = {
+                        "detected_objects": [],
+                        "pouch_color_check": {},
+                        "color_distribution": {},
+                        "total_detections": 0,
+                        "detect_pouches": detection_filters.get("detect_pouches", True),
+                        "detect_crates": detection_filters.get("detect_crates", True),
+                        "current_crate_pouches": None,
+                        "loose_pouches_in_view": 0,
+                        "total_counted_pouches": tracker_state["total_counted_pouches"],
+                        "current_crates_count": 0,
+                        "total_counted_crates": tracker_state["total_counted_crates"],
+                        "last_audit_status": "SEARCHING FOR BAUMER CAMERA...",
+                        "last_audit_class": "badge-warn",
+                        "roi_enabled": roi_settings.get("enabled", True),
+                        "active_tracks_count": 0,
+                    }
+                else:
+                    telemetry = step_res["telemetry"] or {}
+
+                with frame_cond:
+                    latest_jpeg_frame = jpeg_bytes
+                    latest_frame_id += 1
+                    latest_telemetry.update({
+                        "camera_source": camera_source,
+                        "camera_connected": baumer_connected,
+                        "inference_engine": inference_engine,
+                        "active_shift": active_shift_snap,
+                        "db_health": get_db_health_status(),
+                        "camera_stream": get_camera_stream_telemetry(now_m),
+                        "fps": current_fps,
+                        "exposure_ms": baumer_exposure_ms,
+                        "camera_rotation": camera_rotation,
+                        "lens_settings": dict(lens_settings),
+                        "wb": _get_wb_badge_summary(),
+                        "pouch_color_check": telemetry.get("pouch_color_check", {}),
+                        "detected_objects": telemetry.get("detected_objects", []),
+                        "color_distribution": telemetry.get("color_distribution", {}),
+                        "total_detections": telemetry.get("total_detections", 0),
+                        "detect_pouches": telemetry.get("detect_pouches", detection_filters.get("detect_pouches", True)),
+                        "detect_crates": telemetry.get("detect_crates", detection_filters.get("detect_crates", True)),
+                        "current_crate_pouches": telemetry.get("current_crate_pouches"),
+                        "loose_pouches_in_view": telemetry.get("loose_pouches_in_view", 0),
+                        "low_confidence_crates": int(active_shift_snap.get("low_confidence_crates", 0)),
+                        "total_counted_pouches": tracker_state["total_counted_pouches"],
+                        "current_crates_count": telemetry.get("current_crates_count", 0),
+                        "total_counted_crates": tracker_state["total_counted_crates"],
+                        "last_audit_status": telemetry.get("last_audit_status", tracker_state["last_audit_status"]),
+                        "last_audit_class": telemetry.get("last_audit_class", tracker_state["last_audit_class"]),
+                        "roi_enabled": telemetry.get("roi_enabled", roi_settings.get("enabled", True)),
+                        "active_tracks_count": telemetry.get("active_tracks_count", 0),
+                    })
+                    frame_cond.notify_all()
+
+            if step_res["kind"] == "standby":
                 time.sleep(0.08)
+            elif step_res["kind"] == "hold_last_good":
+                time.sleep(0.01)
+            continue
 
         elif camera_source == "webcam":
             if baumer_cam is not None:
@@ -1377,30 +1645,11 @@ def video_capture_worker():
             now = time.monotonic()
             if now - fps_timer >= 1.0:
                 current_fps = round(fps_count / (now - fps_timer), 1)
+                _processing_fps = current_fps
                 fps_count = 0
                 fps_timer = now
 
-            # Run Object Detection & Color Classification (skip on standby diagnostic screen)
-            if is_baumer_standby:
-                annotated_frame = frame
-                telemetry = {
-                    "detected_objects": [],
-                    "color_distribution": {},
-                    "total_detections": 0,
-                    "detect_pouches": detection_filters.get("detect_pouches", True),
-                    "detect_crates": detection_filters.get("detect_crates", True),
-                    "current_crate_pouches": None,
-                    "loose_pouches_in_view": 0,
-                    "total_counted_pouches": tracker_state["total_counted_pouches"],
-                    "current_crates_count": 0,
-                    "total_counted_crates": tracker_state["total_counted_crates"],
-                    "last_audit_status": "SEARCHING FOR BAUMER CAMERA...",
-                    "last_audit_class": "badge-warn",
-                    "roi_enabled": roi_settings.get("enabled", True),
-                    "active_tracks_count": 0
-                }
-            else:
-                annotated_frame, telemetry = process_frame_detections(frame)
+            annotated_frame, telemetry = process_frame_detections(frame)
 
             # Downsample for responsive web streaming if very high res
             h, w = annotated_frame.shape[:2]
@@ -1424,7 +1673,8 @@ def video_capture_worker():
                         "camera_connected": baumer_connected,
                         "inference_engine": inference_engine,
                         "active_shift": active_shift_snap,
-                        "db_health": audit_retry_queue.get_status(),
+                        "db_health": get_db_health_status(),
+                        "camera_stream": get_camera_stream_telemetry(now),
                         "fps": current_fps,
                         "exposure_ms": baumer_exposure_ms,
                         "camera_rotation": camera_rotation,
@@ -1538,6 +1788,7 @@ def get_status():
         payload = dict(latest_telemetry)
     payload["auth"] = auth_manager.get_public_status(session, client_ip=request.remote_addr or "")
     payload["db_health"] = get_db_health_status()
+    payload["camera_stream"] = get_camera_stream_telemetry()
     return jsonify(payload)
 
 
