@@ -252,6 +252,14 @@ detect_current_ssh_ip() {
     local conn="${SSH_CONNECTION:-${SSH_CLIENT:-}}"
     if [[ -n "$conn" ]]; then
         awk '{print $1}' <<< "$conn"
+        return 0
+    fi
+    # sudo strips SSH_CONNECTION/SSH_CLIENT by default under env_reset; fall back to `who -m`
+    local who_ip=""
+    who_ip="$(who -m 2>/dev/null | sed -n 's/.*(\([0-9a-fA-F.:]*\)).*/\1/p' | head -n 1 || true)"
+    if [[ -n "$who_ip" ]]; then
+        echo "$who_ip"
+        return 0
     fi
 }
 
@@ -279,7 +287,7 @@ configure_firewall() {
     fi
     echo "  [2] ALLOW ALL inbound on camera interface '${CAM_IFACE}' (GigE Vision UDP/GVCP)"
     echo "  [3] ALLOW in TCP 22 & TCP ${DASHBOARD_PORT} on interface 'tailscale0'"
-    echo "  [4] ALLOW in TCP 22 & TCP ${DASHBOARD_PORT} from plant LAN '${LAN_CIDR}'"
+    echo "  [4] ALLOW in TCP 22, TCP ${DASHBOARD_PORT} & UDP 5353 (mDNS) from plant LAN '${LAN_CIDR}'"
     echo "================================================================"
     echo ""
 
@@ -309,6 +317,7 @@ configure_firewall() {
     ufw allow in on tailscale0 to any port "${DASHBOARD_PORT}" proto tcp comment "Tailscale Vision HMI"
     ufw allow from "${LAN_CIDR}" to any port 22 proto tcp comment "Plant LAN SSH"
     ufw allow from "${LAN_CIDR}" to any port "${DASHBOARD_PORT}" proto tcp comment "Plant LAN Vision HMI"
+    ufw allow from "${LAN_CIDR}" to any port 5353 proto udp comment "Plant LAN mDNS (.local)"
 
     ufw default deny incoming
     ufw default allow outgoing

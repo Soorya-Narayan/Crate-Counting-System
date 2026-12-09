@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""
+Regression tests for pre-shipment production reliability fixes:
+  1. BaumerStreamController reconnect grace window (no reconnect thrashing loop)
+  2. BaumerCamera GVSPReceiver cleanup on mid-start_stream() failure
+  3. Zero unclosed sqlite3.Connection ResourceWarnings in ShiftLogger & WhiteBalanceStore
+  4. Concurrent CrateAuditRetryQueue.flush() serialization (no double-writes or dropped crates)
+  5. SupervisorAuth lockout expiry under /api/status polling + monotonic lockout clock
+  6. Concurrent _write_camera_config() atomic lock safety
+  7. ShiftLogger.get_crate_audits(newest_first=True) returns newest crates
+  8. Offline-safe templates/index.html and Pi/Tailscale setup script checks
+"""
+
+import gc
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import warnings
+from unittest import mock
+
+import numpy as np
+
+os.environ["VISION_SKIP_RUNTIME"] = "1"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import app as vision_app  # noqa: E402
+import auth as vision_auth  # noqa: E402
+import baumer_camera  # noqa: E402
+from shift_logger import CrateAuditRetryQueue, ShiftLogger  # noqa: E402
+from white_balance import WhiteBalanceStore  # noqa: E402
+
+
+class _FakeCam:
+    def __init__(self, script):
+        self._script = list(script)
+        self._idx = 0
+
+    def get_frame(self, timeout=0.4):
+        if self._idx < len(self._script):
+            item = self._script[self._idx]
+            self._idx += 1
+            return item
+        return None, None
+
+
+class TestPreShipmentFixes(unittest.TestCase):
+    def test_stream_controller_reconnect_gets_full_grace_window(self):
+        """After a >=4s outage and reconnect, first timeout/incomplete must NOT immediately trigger needs_reconnect."""
+        good_frame = np.full((24, 32, 3), 120, dtype=np.uint8)
+        ctrl = vision_app.BaumerStreamController(standby_after_s=2.0, reconnect_after_s=4.0)
+        process_fn = lambda f: (f, {"ok": True})
+        standby_fn = lambda msg="": np.zeros((24, 32, 3), dtype=np.uint8)
+        encode_fn = lambda f: b"JPEG"
+
+        # Healthy frame at t=10.0
+        ctrl.mark_connected(9.5)
+        cam1 = _FakeCam([(good_frame, {"complete": True, "missing_packets": 0})])
+        r1 = ctrl.step(cam1, 10.0, process_fn, standby_fn, encode_fn)
+        self.assertEqual(r1["kind"], "new_frame")
+
+        # Link drops for 10s, then camera reconnects at t=20.0
+        ctrl.mark_disconnected()
+        ctrl.mark_connected(20.0)
+
+        # First call at t=20.4 times out, second at t=20.8 returns an incomplete frame:
+        # Must stay on standby (no stale frame flash) AND must NOT kill the new connection yet.
+        cam2 = _FakeCam([(None, None), (None, {"complete": False, "missing_packets": 3}), (None, None)])
+        r2 = ctrl.step(cam2, 20.4, process_fn, standby_fn, encode_fn)
+        self.assertEqual(r2["kind"], "standby")
+        self.assertFalse(r2["needs_reconnect"])
+
+        r3 = ctrl.step(cam2, 20.8, process_fn, standby_fn, encode_fn)
+        self.assertEqual(r3["kind"], "standby")
+        self.assertFalse(r3["needs_reconnect"])
+
+        # Only after >= 4.0s since reconnect (t=24.1) should reconnect trigger
+        r4 = ctrl.step(cam2, 24.1, process_fn, standby_fn, encode_fn)
+        self.assertTrue(r4["needs_reconnect"])
+
+    def test_baumer_start_stream_cleans_up_receiver_on_register_failure(self):
+        """If GVCP register write fails after receiver.start(), receiver.stop()/close() must run."""
+        cam = baumer_camera.BaumerCamera()
+        fake_receiver = mock.MagicMock()
+        fake_receiver.port = 50000
+
+        fake_client = mock.MagicMock()
+        # Fail on 3rd register write inside start_stream()
+        fake_client.write_reg.side_effect = [None, None, RuntimeError("GVCP timeout")]
+        cam.client = fake_client
+
+        with mock.patch.object(baumer_camera.gv, "GVSPReceiver", return_value=fake_receiver), \
+             mock.patch.object(cam, "get_effective_host_ip", return_value="169.254.1.10"):
+            with self.assertRaises(RuntimeError):
+                cam.start_stream()
+
+        fake_receiver.start.assert_called_once()
+        fake_receiver.stop.assert_called_once()
+        fake_receiver.close.assert_called_once()
+        self.assertIsNone(cam.receiver)
+        self.assertFalse(cam.is_streaming)
+
+        # Also verify stop_stream() cleans up an orphaned receiver even if is_streaming is False
+        orphan = mock.MagicMock()
+        cam.receiver = orphan
+        cam.is_streaming = False
+        cam.stop_stream()
+        orphan.stop.assert_called_once()
+        orphan.close.assert_called_once()
+        self.assertIsNone(cam.receiver)
+
+    def test_sqlite_connections_always_closed_zero_resource_warnings(self):
+        """ShiftLogger and WhiteBalanceStore must close every SQLite connection cleanly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "test.db")
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", ResourceWarning)
+                sl = ShiftLogger(db_path=db_path)
+                sl.get_active_shift()
+                sl.record_crate_audit("crate", 20, 10, 5, 5, track_id=1, confidence=0.95)
+                sl.get_last_crate_audit()
+                sl.get_crate_audits(limit=10, newest_first=True)
+                sl.get_recent_shifts(limit=5)
+                sl.export_shift_csv(scope="single")
+                sl.export_shift_csv(scope="all")
+                sl.start_new_shift(notes="handover")
+                sl.reset_all_data()
+
+                wb = WhiteBalanceStore(db_path=db_path)
+                prof = wb.save_profile("Test LED", 1.2, 1.0, 1.4, exposure_ms=20.0)
+                wb.list_profiles()
+                wb.get_profile(prof["id"])
+                wb.update_state(mode="LOCKED", active_profile_id=prof["id"])
+                wb.get_state()
+                wb.delete_profile(prof["id"])
+                gc.collect()
+
+            db_warnings = [w for w in caught if "unclosed database" in str(w.message)]
+            self.assertEqual(db_warnings, [], f"Leaked SQLite connections: {db_warnings}")
+
+    def test_retry_queue_concurrent_flush_no_duplicates_or_drops(self):
+        """Concurrent flush() calls must serialize so each queued crate is written exactly once."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "shifts.db")
+            q_path = os.path.join(tmp, "pending.json")
+            sl = ShiftLogger(db_path=db_path)
+            rq = CrateAuditRetryQueue(queue_path=q_path)
+
+            for tid in (101, 102):
+                rq.enqueue({
+                    "crate_type": "crate",
+                    "pouch_count": 20,
+                    "pouch_green": 10,
+                    "pouch_orange": 5,
+                    "pouch_purple": 5,
+                    "track_id": tid,
+                    "confidence": 0.9,
+                    "expected_pouches": 20,
+                    "low_confidence": False,
+                }, error_msg="disk busy")
+
+            real_record = sl.record_crate_audit
+            call_tids = []
+            call_lock = threading.Lock()
+
+            def slow_record(*args, **kwargs):
+                time.sleep(0.08)
+                with call_lock:
+                    call_tids.append(kwargs.get("track_id"))
+                return real_record(*args, **kwargs)
+
+            sl.record_crate_audit = slow_record
+
+            threads = [threading.Thread(target=rq.flush, args=(sl,)) for _ in range(3)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+
+            self.assertEqual(call_tids, [101, 102])
+            self.assertEqual(rq.get_status()["pending_count"], 0)
+            audits = sl.get_crate_audits(limit=10)
+            self.assertEqual([a["track_id"] for a in audits], [101, 102])
+
+    def test_auth_lockout_expiry_with_status_polling_does_not_escalate_on_single_typo(self):
+        """Polling get_lockout_remaining() after lockout expiry must reset failures cleanly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = [1000.0]
+            auth = vision_auth.SupervisorAuthManager(
+                auth_path=os.path.join(tmp, "auth.json"),
+                secret_path=os.path.join(tmp, "secret.key"),
+                time_fn=lambda: clock[0],
+            )
+            auth.set_pin("098765")
+            ip = "192.168.1.50"
+
+            # 5 failures trigger tier-1 60s lockout
+            for i in range(4):
+                st, _ = auth.verify_and_record_attempt("111111", ip)
+                self.assertEqual(st, "INVALID")
+            st, rem = auth.verify_and_record_attempt("111111", ip)
+            self.assertEqual(st, "LOCKED_OUT")
+            self.assertEqual(rem, 60)
+
+            # Advance past 60s lockout and simulate /api/status polling get_lockout_remaining()
+            clock[0] += 61.0
+            self.assertEqual(auth.get_lockout_remaining(ip), 0)
+
+            # A single typo MUST return INVALID (NOT immediately escalate to 300s lockout)
+            st, rem = auth.verify_and_record_attempt("222222", ip)
+            self.assertEqual(st, "INVALID")
+            self.assertEqual(rem, 0)
+
+            # 4 more typos (total 5) now escalate to tier-2 300s lockout
+            for _ in range(3):
+                st, _ = auth.verify_and_record_attempt("222222", ip)
+                self.assertEqual(st, "INVALID")
+            st, rem = auth.verify_and_record_attempt("222222", ip)
+            self.assertEqual(st, "LOCKED_OUT")
+            self.assertEqual(rem, 300)
+
+    def test_auth_default_uses_monotonic_clock_for_lockouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = vision_auth.SupervisorAuthManager(
+                auth_path=os.path.join(tmp, "auth.json"),
+                secret_path=os.path.join(tmp, "secret.key"),
+            )
+            self.assertIs(auth._mono, time.monotonic)
+            self.assertIs(auth._time, time.time)
+
+    def test_concurrent_camera_config_writes_are_atomic_and_thread_safe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "camera_config.json")
+            orig_path = vision_app.CAMERA_CONFIG_PATH
+            vision_app.CAMERA_CONFIG_PATH = cfg_path
+            try:
+                errors = []
+
+                def writer(idx):
+                    try:
+                        for step in range(5):
+                            vision_app._write_camera_config({f"k_{idx}": step})
+                    except Exception as exc:
+                        errors.append(exc)
+
+                threads = [threading.Thread(target=writer, args=(i,)) for i in range(6)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=5.0)
+
+                self.assertEqual(errors, [])
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                for i in range(6):
+                    self.assertEqual(data.get(f"k_{i}"), 4)
+                leftovers = [fn for fn in os.listdir(tmp) if ".tmp." in fn]
+                self.assertEqual(leftovers, [])
+            finally:
+                vision_app.CAMERA_CONFIG_PATH = orig_path
+
+    def test_get_crate_audits_newest_first_returns_latest_crates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sl = ShiftLogger(db_path=os.path.join(tmp, "shifts.db"))
+            for i in range(55):
+                sl.record_crate_audit("crate", 20, 10, 5, 5, track_id=i + 1, confidence=0.9)
+            latest = sl.get_crate_audits(limit=50, newest_first=True)
+            self.assertEqual(len(latest), 50)
+            self.assertEqual(latest[0]["crate_code"], "CRATE-0055")
+            self.assertEqual(latest[-1]["crate_code"], "CRATE-0006")
+
+    def test_offline_template_and_setup_scripts_production_defaults(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "templates", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        self.assertNotIn("fonts.googleapis.com", html)
+        self.assertNotIn("fonts.gstatic.com", html)
+
+        with open(os.path.join(root, "setup_pi5.sh"), "r", encoding="utf-8") as f:
+            setup_sh = f.read()
+        self.assertIn('Environment="CAMERA_SOURCE=baumer"', setup_sh)
+        self.assertIn("connection.autoconnect-priority 10", setup_sh)
+
+        with open(os.path.join(root, "scripts", "setup_tailscale.sh"), "r", encoding="utf-8") as f:
+            ts_sh = f.read()
+        self.assertIn("5353", ts_sh)
+        self.assertIn("who -m", ts_sh)
+
+
+if __name__ == "__main__":
+    unittest.main()

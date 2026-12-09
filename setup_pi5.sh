@@ -73,13 +73,15 @@ if command -v nmcli >/dev/null 2>&1; then
             ipv4.method manual \
             ipv4.addresses "$ETH_IP" \
             ipv4.never-default yes \
-            connection.autoconnect yes
+            connection.autoconnect yes \
+            connection.autoconnect-priority 10
     else
         sudo nmcli connection add type ethernet ifname eth0 con-name "$CONN_NAME" \
             ipv4.method manual \
             ipv4.addresses "$ETH_IP" \
             ipv4.never-default yes \
-            connection.autoconnect yes
+            connection.autoconnect yes \
+            connection.autoconnect-priority 10
     fi
     sudo nmcli connection up "$CONN_NAME" || echo "ℹ eth0 link will activate automatically when Baumer camera is plugged in."
     echo "✓ Configured eth0 static IP: ${ETH_IP} (Wi-Fi remains default internet route)."
@@ -114,6 +116,7 @@ User=${APP_USER}
 WorkingDirectory=${APP_DIR}
 Environment="PYTHONUNBUFFERED=1"
 Environment="PORT=5050"
+Environment="CAMERA_SOURCE=baumer"
 ExecStart=${APP_DIR}/venv/bin/python ${APP_DIR}/app.py
 Restart=always
 RestartSec=5

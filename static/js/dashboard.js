@@ -72,6 +72,8 @@ document.addEventListener('DOMContentLoaded', () => {
             fetchWbProfiles();
             fetchShiftHistory();
         } else if (optionsVideoPreview && optionsVideoPreview.getAttribute('src')) {
+            // Setting src='' before removeAttribute aborts Chromium's open MJPEG HTTP socket cleanly
+            optionsVideoPreview.src = '';
             optionsVideoPreview.removeAttribute('src');
         }
     }
@@ -497,13 +499,24 @@ document.addEventListener('DOMContentLoaded', () => {
         'GRAY': '#94a3b8'
     };
 
+    let consecutiveStatusFailures = 0;
+
     async function fetchStatus() {
         try {
-            const res = await fetch('/api/status');
-            if (!res.ok) return;
+            const res = await fetch('/api/status', { cache: 'no-store' });
+            if (!res.ok) {
+                consecutiveStatusFailures += 1;
+                return;
+            }
             const data = await res.json();
+            if (consecutiveStatusFailures >= 2) {
+                // Server or Wi-Fi just recovered: reconnect MJPEG streams so frozen frames unstick
+                refreshActiveStreams();
+            }
+            consecutiveStatusFailures = 0;
             updateUI(data);
         } catch (err) {
+            consecutiveStatusFailures += 1;
             console.error('Error fetching telemetry:', err);
         }
     }
@@ -965,12 +978,17 @@ document.addEventListener('DOMContentLoaded', () => {
     function populateWbProfiles(profiles, wb) {
         if (!wbProfileSelect) return;
         const activeId = wb && wb.active_profile ? String(wb.active_profile.id) : '';
-        const opts = ['<option value="">Uncalibrated (Neutral 1,1,1)</option>'];
+        wbProfileSelect.textContent = '';
+        const defaultOpt = document.createElement('option');
+        defaultOpt.value = '';
+        defaultOpt.textContent = 'Uncalibrated (Neutral 1,1,1)';
+        wbProfileSelect.appendChild(defaultOpt);
         profiles.forEach((p) => {
-            const label = `${p.name} (${Number(p.r_gain).toFixed(2)}/${Number(p.b_gain).toFixed(2)} @ ${Math.round(p.exposure_ms)}ms)`;
-            opts.push(`<option value="${p.id}">${label}</option>`);
+            const opt = document.createElement('option');
+            opt.value = String(p.id);
+            opt.textContent = `${p.name} (${Number(p.r_gain).toFixed(2)}/${Number(p.b_gain).toFixed(2)} @ ${Math.round(p.exposure_ms)}ms)`;
+            wbProfileSelect.appendChild(opt);
         });
-        wbProfileSelect.innerHTML = opts.join('');
         wbProfileSelect.value = activeId;
     }
 
@@ -1430,26 +1448,95 @@ document.addEventListener('DOMContentLoaded', () => {
     fetchShiftHistory();
     setInterval(fetchShiftHistory, 5000);
 
-    // Resilient Video Stream Fallback
+    // Resilient Video Stream Recovery (single-flight fallback + automatic MJPEG restore)
     let framePollInterval = null;
+    let framePollInFlight = false;
+    let mjpegRetryTimer = null;
+    let liveReconnectTimer = null;
+    let optionsReconnectTimer = null;
+
+    function stopFramePollingFallback() {
+        if (framePollInterval) {
+            clearInterval(framePollInterval);
+            framePollInterval = null;
+        }
+        framePollInFlight = false;
+        if (mjpegRetryTimer) {
+            clearTimeout(mjpegRetryTimer);
+            mjpegRetryTimer = null;
+        }
+    }
+
+    function reconnectLiveMjpeg() {
+        if (!liveVideoFeed) return;
+        stopFramePollingFallback();
+        if (liveReconnectTimer) {
+            clearTimeout(liveReconnectTimer);
+            liveReconnectTimer = null;
+        }
+        liveVideoFeed.src = `/video_feed?t=${Date.now()}`;
+    }
+
+    function refreshActiveStreams() {
+        reconnectLiveMjpeg();
+        if (optionsVideoPreview && viewOptions && viewOptions.classList.contains('active')) {
+            optionsVideoPreview.src = `/video_feed?preview=${Date.now()}`;
+        }
+    }
+
     function startFramePollingFallback() {
         if (framePollInterval || !liveVideoFeed) return;
+        framePollInFlight = false;
         framePollInterval = setInterval(() => {
+            if (framePollInFlight) return;
+            framePollInFlight = true;
             const nextImg = new Image();
-            nextImg.onload = () => { liveVideoFeed.src = nextImg.src; };
+            nextImg.onload = () => {
+                framePollInFlight = false;
+                if (framePollInterval) liveVideoFeed.src = nextImg.src;
+            };
+            nextImg.onerror = () => {
+                framePollInFlight = false;
+            };
             nextImg.src = `/api/frame?t=${Date.now()}`;
-        }, 180);
+        }, 250);
+        // Periodically try switching back to native MJPEG instead of polling forever
+        mjpegRetryTimer = setTimeout(() => {
+            reconnectLiveMjpeg();
+        }, 10000);
     }
 
     if (liveVideoFeed) {
+        liveVideoFeed.onload = () => {
+            if ((liveVideoFeed.getAttribute('src') || '').includes('/video_feed')) {
+                stopFramePollingFallback();
+            }
+        };
         liveVideoFeed.onerror = () => {
-            setTimeout(() => { liveVideoFeed.src = `/video_feed?t=${Date.now()}`; }, 1200);
+            if (liveReconnectTimer) clearTimeout(liveReconnectTimer);
+            liveReconnectTimer = setTimeout(() => {
+                liveReconnectTimer = null;
+                reconnectLiveMjpeg();
+            }, 1500);
         };
         setTimeout(() => {
             if (!liveVideoFeed.naturalWidth || liveVideoFeed.naturalWidth === 0) {
                 startFramePollingFallback();
             }
-        }, 2500);
+        }, 4000);
+    }
+
+    if (optionsVideoPreview) {
+        optionsVideoPreview.onerror = () => {
+            if (!viewOptions || !viewOptions.classList.contains('active')) return;
+            if (optionsReconnectTimer) clearTimeout(optionsReconnectTimer);
+            optionsReconnectTimer = setTimeout(() => {
+                optionsReconnectTimer = null;
+                if (viewOptions && viewOptions.classList.contains('active')) {
+                    optionsVideoPreview.src = `/video_feed?preview=${Date.now()}`;
+                }
+            }, 1500);
+        };
     }
 
     if (btnSnapshot) {
