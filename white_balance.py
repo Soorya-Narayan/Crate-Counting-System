@@ -15,13 +15,14 @@ Implements:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
 import threading
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -619,12 +620,23 @@ class WhiteBalanceStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
         conn.execute("PRAGMA synchronous=FULL;")
         return conn
 
+    @contextlib.contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        """Open a SQLite connection, commit/rollback on exit, and always close it."""
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_tables(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS wb_profiles (
@@ -683,12 +695,12 @@ class WhiteBalanceStore:
         return d
 
     def list_profiles(self) -> List[Dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             rows = conn.execute("SELECT * FROM wb_profiles ORDER BY id DESC").fetchall()
             return [self._row_to_profile(r) for r in rows]
 
     def get_profile(self, profile_id: int) -> Optional[Dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             row = conn.execute("SELECT * FROM wb_profiles WHERE id = ?", (int(profile_id),)).fetchone()
             return self._row_to_profile(row) if row else None
 
@@ -711,7 +723,7 @@ class WhiteBalanceStore:
         r_g, g_g, b_g = normalize_gains(r_gain, g_gain, b_gain)
         now_iso = datetime.now().isoformat(timespec="seconds")
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             existing = conn.execute("SELECT id FROM wb_profiles WHERE name = ?", (clean_name,)).fetchone()
             if existing:
                 conn.execute(
@@ -771,7 +783,7 @@ class WhiteBalanceStore:
             return self._row_to_profile(row)
 
     def delete_profile(self, profile_id: int) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             conn.execute(
                 "UPDATE wb_state SET active_profile_id = NULL WHERE id = 1 AND active_profile_id = ?",
                 (int(profile_id),),
@@ -780,7 +792,7 @@ class WhiteBalanceStore:
             return cur.rowcount > 0
 
     def get_state(self) -> Dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             row = conn.execute("SELECT * FROM wb_state WHERE id = 1").fetchone()
             if not row:
                 return {
@@ -869,7 +881,7 @@ class WhiteBalanceStore:
         if updates:
             updates.append("updated_at = ?")
             params.append(datetime.now().isoformat(timespec="seconds"))
-            with self._lock, self._connect() as conn:
+            with self._lock, self._db() as conn:
                 conn.execute(f"UPDATE wb_state SET {', '.join(updates)} WHERE id = 1", tuple(params))
 
         return self.get_state()

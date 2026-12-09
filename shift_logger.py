@@ -10,6 +10,7 @@ with pouch counts and fill classification (FILLED / UNDERFILLED / OVERFILLED / E
 and generates branded CSV & PDF supervisor reports with Goose & MEXai logos.
 """
 
+import contextlib
 import csv
 import io
 import json
@@ -18,7 +19,7 @@ import os
 import sqlite3
 import threading
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from counting import classify_crate_fill
 
@@ -43,9 +44,19 @@ class ShiftLogger:
             kwargs["isolation_level"] = None
         conn = sqlite3.connect(self.db_path, **kwargs)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
         conn.execute("PRAGMA synchronous=FULL;")
         return conn
+
+    @contextlib.contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        """Open a SQLite connection, commit/rollback on exit, and always close it."""
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _backup_before_migration(self, src_conn: sqlite3.Connection) -> Optional[str]:
         """Create a consistent SQLite online backup in <db_dir>/backups/ prior to schema migration."""
@@ -67,7 +78,8 @@ class ShiftLogger:
         return backup_path
 
     def _init_db(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS shifts (
@@ -144,7 +156,7 @@ class ShiftLogger:
         return f"MILMA-{now.strftime('%Y%m%d')}-{slot}-{now.strftime('%H%M')}"
 
     def _ensure_active_shift(self) -> int:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             row = conn.execute(
                 "SELECT id FROM shifts WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
             ).fetchone()
@@ -158,7 +170,7 @@ class ShiftLogger:
             return int(cur.lastrowid)
 
     def get_active_shift(self) -> Dict[str, Any]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             row = conn.execute(
                 "SELECT * FROM shifts WHERE id = ?", (self.active_shift_id,)
             ).fetchone()
@@ -174,7 +186,7 @@ class ShiftLogger:
 
     def get_last_crate_audit(self, shift_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         target_id = shift_id if shift_id is not None else self.active_shift_id
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             row = conn.execute(
                 "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq DESC LIMIT 1",
                 (target_id,),
@@ -210,7 +222,7 @@ class ShiftLogger:
                 col_updates.append("overfilled_alerts = overfilled_alerts + 1")
 
         conf_pct = round(float(confidence) * 100.0, 1) if confidence <= 1.0 else round(float(confidence), 1)
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             conn.execute(
                 """
                 INSERT INTO crossing_events
@@ -332,11 +344,17 @@ class ShiftLogger:
             finally:
                 conn.close()
 
-    def get_crate_audits(self, shift_id: Optional[int] = None, limit: int = 200) -> List[Dict[str, Any]]:
+    def get_crate_audits(
+        self,
+        shift_id: Optional[int] = None,
+        limit: int = 200,
+        newest_first: bool = False,
+    ) -> List[Dict[str, Any]]:
         target_id = shift_id if shift_id is not None else self.active_shift_id
-        with self._lock, self._connect() as conn:
+        order = "DESC" if newest_first else "ASC"
+        with self._lock, self._db() as conn:
             rows = conn.execute(
-                "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq ASC LIMIT ?",
+                f"SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq {order} LIMIT ?",
                 (target_id, limit),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -344,7 +362,7 @@ class ShiftLogger:
     def start_new_shift(self, notes: str = "") -> Dict[str, Any]:
         """Close the current shift into history and open a clean new shift."""
         now_iso = datetime.now().isoformat(timespec="seconds")
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             conn.execute(
                 "UPDATE shifts SET ended_at = ?, notes = CASE WHEN ? != '' THEN ? ELSE notes END WHERE id = ? AND ended_at IS NULL",
                 (now_iso, notes, notes, self.active_shift_id),
@@ -360,7 +378,7 @@ class ShiftLogger:
     def reset_all_data(self) -> Dict[str, Any]:
         """Wipe all shift history, crate audits, and crossing events and start fresh from Shift #1 / CRATE-0001."""
         now_iso = datetime.now().isoformat(timespec="seconds")
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             conn.executescript(
                 """
                 DELETE FROM crate_audits;
@@ -378,7 +396,7 @@ class ShiftLogger:
             return dict(row)
 
     def get_recent_shifts(self, limit: int = 12) -> List[Dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             rows = conn.execute(
                 "SELECT * FROM shifts ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
@@ -410,7 +428,7 @@ class ShiftLogger:
         buf = io.StringIO()
         writer = csv.writer(buf)
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             if scope == "all":
                 writer.writerow(["VISION - Crate-Wise Production Audit Report (All Shifts)"])
                 writer.writerow(["Developed By", "Goose Industrial Solutions Pvt Ltd"])
@@ -559,7 +577,7 @@ class ShiftLogger:
             TableStyle,
         )
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._db() as conn:
             target_id = shift_id if shift_id is not None else self.active_shift_id
             shift = conn.execute("SELECT * FROM shifts WHERE id = ?", (target_id,)).fetchone()
             crates = [
@@ -886,6 +904,8 @@ class CrateAuditRetryQueue:
         self.queue_path = queue_path
         self.max_size = max(1, int(max_size))
         self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._next_qid: int = 1
         self._items: List[Dict[str, Any]] = []
         self._dropped_count: int = 0
         self._last_error: str = ""
@@ -922,7 +942,11 @@ class CrateAuditRetryQueue:
             with open(self.queue_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, list):
-                self._items = [it for it in data if isinstance(it, dict)][: self.max_size]
+                loaded = [dict(it) for it in data if isinstance(it, dict)][: self.max_size]
+                for it in loaded:
+                    it["_qid"] = self._next_qid
+                    self._next_qid += 1
+                self._items = loaded
                 if self._items:
                     self._last_error = "Pending crate audits recovered from disk — retrying DB write"
                     self._last_error_at = datetime.now().isoformat(timespec="seconds")
@@ -949,6 +973,8 @@ class CrateAuditRetryQueue:
             "attempts": int(event.get("attempts", 1)),
         }
         with self._lock:
+            record["_qid"] = self._next_qid
+            self._next_qid += 1
             if len(self._items) >= self.max_size:
                 self._items.pop(0)
                 self._dropped_count += 1
@@ -969,72 +995,75 @@ class CrateAuditRetryQueue:
     def flush(self, shift_logger: ShiftLogger) -> Dict[str, Any]:
         """
         Attempt to write all queued crate audits to SQLite in FIFO order.
-        Persists after every successful write to guarantee zero duplicates on crash.
+        Serialized via _flush_lock so concurrent callers (background retry worker +
+        /api/shift/new + clear()) can never double-write or pop the wrong item.
         """
         flushed = 0
         last_saved: Optional[Dict[str, Any]] = None
-        while True:
-            with self._lock:
-                if not self._items:
-                    self._last_error = ""
-                    self._last_error_at = None
-                    return {
-                        "ok": True,
-                        "flushed": flushed,
-                        "remaining": 0,
-                        "last_saved_audit": last_saved,
-                        "error": "",
-                    }
-                head = dict(self._items[0])
-
-            try:
-                saved = shift_logger.record_crate_audit(
-                    crate_type=head["crate_type"],
-                    pouch_count=head["pouch_count"],
-                    pouch_green=head["pouch_green"],
-                    pouch_orange=head["pouch_orange"],
-                    pouch_purple=head["pouch_purple"],
-                    track_id=head.get("track_id"),
-                    confidence=head.get("confidence", 0.0),
-                    expected_pouches=head.get("expected_pouches", EXPECTED_POUCHES_DEFAULT),
-                    low_confidence=bool(head.get("low_confidence", False)),
-                )
-                last_saved = saved
-                flushed += 1
+        with self._flush_lock:
+            while True:
                 with self._lock:
-                    if self._items:
-                        self._items.pop(0)
                     if not self._items:
                         self._last_error = ""
                         self._last_error_at = None
-                    try:
-                        self._persist_locked()
-                    except Exception as persist_err:
-                        logger.error(f"Failed to update retry queue after flush: {persist_err}")
-            except Exception as err:
-                err_str = str(err)
-                now_iso = datetime.now().isoformat(timespec="seconds")
-                with self._lock:
-                    if self._items:
-                        self._items[0]["attempts"] = int(self._items[0].get("attempts", 0)) + 1
-                    self._last_error = err_str
-                    self._last_error_at = now_iso
-                    try:
-                        self._persist_locked()
-                    except Exception:
-                        pass
-                    rem = len(self._items)
-                logger.warning(f"DB retry flush deferred ({rem} pending): {err_str}")
-                return {
-                    "ok": False,
-                    "flushed": flushed,
-                    "remaining": rem,
-                    "last_saved_audit": last_saved,
-                    "error": err_str,
-                }
+                        return {
+                            "ok": True,
+                            "flushed": flushed,
+                            "remaining": 0,
+                            "last_saved_audit": last_saved,
+                            "error": "",
+                        }
+                    head = dict(self._items[0])
+                    head_qid = head.get("_qid")
+
+                try:
+                    saved = shift_logger.record_crate_audit(
+                        crate_type=head["crate_type"],
+                        pouch_count=head["pouch_count"],
+                        pouch_green=head["pouch_green"],
+                        pouch_orange=head["pouch_orange"],
+                        pouch_purple=head["pouch_purple"],
+                        track_id=head.get("track_id"),
+                        confidence=head.get("confidence", 0.0),
+                        expected_pouches=head.get("expected_pouches", EXPECTED_POUCHES_DEFAULT),
+                        low_confidence=bool(head.get("low_confidence", False)),
+                    )
+                    last_saved = saved
+                    flushed += 1
+                    with self._lock:
+                        if self._items and self._items[0].get("_qid") == head_qid:
+                            self._items.pop(0)
+                        if not self._items:
+                            self._last_error = ""
+                            self._last_error_at = None
+                        try:
+                            self._persist_locked()
+                        except Exception as persist_err:
+                            logger.error(f"Failed to update retry queue after flush: {persist_err}")
+                except Exception as err:
+                    err_str = str(err)
+                    now_iso = datetime.now().isoformat(timespec="seconds")
+                    with self._lock:
+                        if self._items and self._items[0].get("_qid") == head_qid:
+                            self._items[0]["attempts"] = int(self._items[0].get("attempts", 0)) + 1
+                        self._last_error = err_str
+                        self._last_error_at = now_iso
+                        try:
+                            self._persist_locked()
+                        except Exception:
+                            pass
+                        rem = len(self._items)
+                    logger.warning(f"DB retry flush deferred ({rem} pending): {err_str}")
+                    return {
+                        "ok": False,
+                        "flushed": flushed,
+                        "remaining": rem,
+                        "last_saved_audit": last_saved,
+                        "error": err_str,
+                    }
 
     def clear(self) -> None:
-        with self._lock:
+        with self._flush_lock, self._lock:
             self._items.clear()
             self._last_error = ""
             self._last_error_at = None
