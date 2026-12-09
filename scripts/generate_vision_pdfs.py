@@ -426,67 +426,67 @@ def build_wiring_diagram() -> Drawing:
     d = Drawing(w, h)
     d.add(Rect(0, 0, w, h, fillColor=colors.white, strokeColor=C_BORDER, strokeWidth=0.8, rx=4, ry=4))
 
-    # Left: Baumer Camera + DC Power
+    # Left: Baumer Camera + Bar Light + DC Power
     _draw_box(
         d, 10, 108, 132, 78,
-        "BAUMER VCXG.2-32C",
+        "BAUMER + 460x60 LIGHT",
         [
-            "3.2 MP GigE Vision Camera",
+            "VCXG.2-32C (6mm C-Mount)",
             "IP: 169.254.123.85 / 16",
-            "8-Pin: 12-24V DC Power",
+            "8-Pin: Brown +24V / Blue 0V",
             "15.0 FPS Capped (0x82000028)",
-            "C-Mount Overhead Lens",
+            "460x60 Vision Bar Light (24V)",
         ],
         fill=C_BG_TINT, stroke=C_AZURE, title_fill=C_AZURE,
     )
     _draw_box(
         d, 10, 14, 132, 66,
-        "POWER & UPS PROTECTION",
+        "POWER & 24V SMPS",
         [
             "5V / 5A USB-C PD -> Pi 5",
-            "12-24V DC PSU -> Baumer",
-            "Recommended: UPS HAT /",
-            "Inline DC UPS (Power-Cut Safe)",
+            "24V SMPS (60-75W) -> Cam+LED",
+            "Switch Sockets (x2) + 600VA",
+            "UPS Recommended (Power-Safe)",
         ],
         fill=C_BG_WARN, stroke=C_WARN, title_fill=C_WARN,
     )
 
-    # Center: Raspberry Pi 5 + Hailo-8L
+    # Center: Raspberry Pi 5 + Hailo-8L (Headless)
     _draw_box(
         d, 182, 72, 152, 114,
-        "RASPBERRY PI 5 + HAILO-8L",
+        "PI 5 + HAILO-8L (HEADLESS)",
         [
-            "Metal Enclosure (Faraday Cage)",
-            "AI HAT+ 13 TOPS PCIe Gen 2",
-            "eth0: 169.254.1.10/16 (Isolated)",
-            "eth1: USB3 ZEB-UTE101 (RTL8153)",
+            "Metal Enclosure (No Local Screen)",
+            "AI HAT+ 13 TOPS PCIe Gen 3",
+            "eth0: 169.254.1.10/16 (Direct)",
+            "eth1: USB3 ZEB-UTE101 -> Switch",
             "Service: milma-vision.service",
-            "HMI: http://<PI_IP>:5050",
+            "Browser HMI: :5050 (PIN Locked)",
             "SQLite WAL (synchronous=FULL)",
         ],
         fill=C_BG_CARD, stroke=C_OBSIDIAN, title_fill=C_OBSIDIAN,
     )
 
-    # Bottom Center: Local Display / USB Note
+    # Bottom Center: Headless / Network Rule
     _draw_box(
         d, 182, 14, 152, 42,
-        "NO INTERNAL WI-FI IN BOX",
+        "HEADLESS — WIRED ETH1 ONLY",
         [
-            "Use wired USB3 eth1 ONLY.",
-            "eth0 NEVER routes to Tailscale.",
+            "No local screen; no Wi-Fi in box.",
+            "eth0 NEVER connects to switch.",
         ],
         fill=C_BG_DANGER, stroke=C_DANGER, title_fill=C_DANGER,
     )
 
-    # Right Top: Plant LAN / HMI
+    # Right Top: Ethernet Switch -> Plant LAN / Browser HMI
     _draw_box(
         d, 376, 112, 124, 74,
-        "PLANT LAN / 4G ROUTER",
+        "SWITCH -> PLANT LAN HMI",
         [
-            "Connected to Pi eth1 (Gigabit)",
-            "Plant PC / Tablet Browser:",
-            "http://<PI_IP>:5050",
-            "Supervisor PIN Protected",
+            "Port 1: Pi eth1 | Port 2: LAN/4G",
+            "Port 3: Commissioning Laptop",
+            "http://goosevision.local:5050",
+            "PC / Tablet / Phone Browser",
         ],
         fill=C_BG_PASS, stroke=C_AQUA, title_fill=C_AQUA,
     )
@@ -496,9 +496,9 @@ def build_wiring_diagram() -> Drawing:
         d, 376, 14, 124, 74,
         "PUNE REMOTE SUPPORT",
         [
-            "Tailscale (Outbound Only)",
-            "Host: milma-vision-kottayam",
-            "Tag: tag:milma-pi (22, 5050)",
+            "Pre-Provisioned Tailscale VPN",
+            "milma-vision-kottayam:5050",
+            "IP: 100.83.12.49 (tag:milma-pi)",
             "Off: sudo tailscale down",
         ],
         fill=colors.HexColor("#F5F3FF"), stroke=C_PURPLE, title_fill=C_PURPLE,
@@ -944,10 +944,10 @@ def build_engineer_handover_pdf(output_path: str) -> None:
     # ---- PAGE 1: COVER, KIT INVENTORY & WIRING DIAGRAM ----
     story.append(hero_banner(
         st,
-        kicker="FIELD ENGINEERING SOP  ·  MILMA KOTTAYAM DAIRY DEPLOYMENT",
+        kicker="FIELD ENGINEERING SOP  ·  MILMA KOTTAYAM DAIRY (HEADLESS APPLIANCE)",
         title="Setup, Architecture & Handover Guide",
-        subtitle="Hardware Wiring, Dual-Gigabit Network Topology, Software Pipeline, On-Site Commissioning, "
-                 "Calibration, Tailscale Provisioning & Client Sign-Off.",
+        subtitle="Headless Hardware Wiring (No Local Screen), Dual-Gigabit Network Topology, 460x60 Vision Bar Light, "
+                 "Software Pipeline, On-Site Commissioning, Calibration, Tailscale Remote Access & Client Sign-Off.",
         include_milma=True,
         compact_title=True,
     ))
@@ -959,24 +959,24 @@ def build_engineer_handover_pdf(output_path: str) -> None:
 
     story.append(callout_box(
         st,
-        "CRITICAL FIELD RULE — FARADAY CAGE & DUAL-GIGABIT ISOLATION",
-        "The metal industrial enclosure shields the Raspberry Pi 5's internal Wi-Fi antenna. <b>NEVER rely on wlan0 "
-        "for plant deployment.</b> Always connect the Baumer VCXG.2-32C directly to <b>eth0</b> (169.254.1.10/16, "
-        "isolated link-local) and connect the Plant LAN or 4G LTE router to the USB 3.0 Zebronics ZEB-UTE101 Gigabit "
-        "adapter (<b>eth1</b>). The camera subnet must NEVER be advertised over Tailscale.",
+        "CRITICAL FIELD RULE — HEADLESS APPLIANCE & DUAL-GIGABIT ISOLATION",
+        "This unit is deployed <b>headless (no local HDMI screen)</b> inside a steel enclosure that shields internal Wi-Fi. "
+        "<b>NEVER rely on wlan0 and NEVER connect the Baumer camera to the Ethernet switch.</b> Connect Baumer VCXG.2-32C "
+        "directly to Pi 5 <b>eth0</b> (169.254.1.10/16), and connect the USB 3.0 Gigabit adapter (<b>eth1</b>) to the "
+        "Ethernet switch for Plant LAN browsers, commissioning laptop, and Pune Tailscale remote access.",
         bg=C_BG_DANGER,
         border=C_DANGER,
     ))
     story.append(Spacer(1, 3.5 * mm))
 
-    story.extend(section_heading(st, "PRE-DISPATCH KIT CHECKLIST", "Hardware Bill of Materials"))
+    story.extend(section_heading(st, "PRE-DISPATCH KIT CHECKLIST (NO SCREEN)", "Hardware Bill of Materials"))
     bom = [
-        ("Vision Controller", "Raspberry Pi 5 (8 GB) + Hailo-8L 13 TOPS AI HAT+ (PCIe Gen 2) inside metal enclosure"),
-        ("Industrial Camera", "Baumer VCXG.2-32C 3.2 MP GigE camera + C-mount lens + 8-pin 12–24V DC power lead"),
-        ("Camera Link (eth0)", "Shielded Cat6 patch cable (Baumer RJ45 -> Pi 5 onboard Gigabit eth0)"),
-        ("LAN / 4G Link (eth1)", "Zebronics ZEB-UTE101 USB 3.0 (RTL8153) Gigabit Ethernet adapter -> Plant LAN or 4G router"),
-        ("Power & Protection", "Official 5V/5A USB-C PD PSU (Pi 5) + 12–24V DC PSU (camera) + UPS HAT / inline DC UPS"),
-        ("Calibration Kit", "Neutral 18% grey card or clean matte white reference sheet for on-site dairy LED WB calibration"),
+        ("Vision Controller", "Raspberry Pi 5 (8 GB) + High-Endurance SD Card + Official Active Cooler + Hailo-8L 13 TOPS AI HAT+ (PCIe Gen 3) in Metal Case"),
+        ("Camera & Optics", "Baumer VCXG.2-32C 3.2 MP GigE camera + 6 mm 1/1.8\" C-mount lens + 8-pin M8 power lead (Brown +24V / Blue 0V) + Cat6 GigE cable"),
+        ("Vision Lighting", "Vision Bar Light 460x60 mm (24V DC) + mounting brackets, angled ~15–25 deg to eliminate pouch glare"),
+        ("LAN & Switch (eth1)", "USB 3.0 Gigabit Ethernet adapter (ZEB-UTE101 / UE300, RTL8153) + Ethernet Switch + 2x extra Cat6 patch cables"),
+        ("Power & Protection", "Official 27W (5V/5A) Pi 5 USB-C PSU + 24V DC SMPS (60–75W) + AC power cord + Switch Sockets x2 + 24V terminal block (600VA UPS rec.)"),
+        ("Calibration & Docs", "Matte white / 18% grey calibration card + laminated Wiring Diagram & Packing Checklist (headless — bring commissioning laptop)"),
     ]
     bom_rows = [[Paragraph("Item", st["tbl_hdr"]), Paragraph("Specification & Verification Note", st["tbl_hdr"])]]
     for k, v in bom:
@@ -1016,8 +1016,8 @@ def build_engineer_handover_pdf(output_path: str) -> None:
         [Paragraph("Parameter", st["tbl_hdr"]), Paragraph("Production Value / Location", st["tbl_hdr"])],
         [Paragraph("Systemd Service", st["tbl_key"]), Paragraph("milma-vision.service (auto-starts on boot, Restart=always, user: milma_kottayam)", st["tbl_cell"])],
         [Paragraph("Repository Path", st["tbl_key"]), Paragraph("/home/milma_kottayam/Crate-Counting-System (Python venv: ./venv/bin/python)", st["tbl_cell"])],
-        [Paragraph("Dashboard URL (LAN)", st["tbl_key"]), Paragraph("http://&lt;PI_ETH1_IP&gt;:5050  (e.g. http://192.168.1.143:5050 or http://goosevision.local:5050)", st["tbl_cell"])],
-        [Paragraph("Dashboard URL (Remote)", st["tbl_key"]), Paragraph("http://milma-vision-kottayam:5050  (Tailscale MagicDNS, tag:milma-pi)", st["tbl_cell"])],
+        [Paragraph("Dashboard URL (LAN)", st["tbl_key"]), Paragraph("http://goosevision.local:5050  (or http://&lt;PI_ETH1_IP&gt;:5050 via any Plant PC / Tablet / Laptop)", st["tbl_cell"])],
+        [Paragraph("Dashboard URL (Remote)", st["tbl_key"]), Paragraph("http://milma-vision-kottayam:5050  (Tailscale IP 100.83.12.49, tag:milma-pi, Expiry Disabled)", st["tbl_cell"])],
         [Paragraph("Baumer Camera (eth0)", st["tbl_key"]), Paragraph("Camera: 169.254.123.85 | Pi eth0: 169.254.1.10/16 (nmcli profile: baumer-gige, never-default)", st["tbl_cell"])],
         [Paragraph("UDP Socket Buffers", st["tbl_key"]), Paragraph("/etc/sysctl.d/99-gige-vision.conf (rmem_max=32MB, rmem_default=16MB)", st["tbl_cell"])],
         [Paragraph("SQLite Shift & WB DB", st["tbl_key"]), Paragraph("data/milma_shifts.db (WAL + synchronous=FULL) | Auto backups: data/backups/", st["tbl_cell"])],
@@ -1055,10 +1055,11 @@ def build_engineer_handover_pdf(output_path: str) -> None:
             None,
         ),
         (
-            "STEP 2 — Power-Up & Dual-Gigabit Network Verification",
+            "STEP 2 — Headless Power-Up & Dual-Gigabit Network Verification",
             [
-                "Plug the USB 3.0 Gigabit adapter (<b>eth1</b>) into the plant LAN switch (or dedicated 4G router) and power the Pi 5 via UPS-backed 5V/5A USB-C PD.",
-                "SSH into the Pi from your laptop (find eth1 IP on router/DHCP or via goosevision.local) and verify BOTH interfaces and the Baumer camera ping:",
+                "Plug the USB 3.0 Gigabit adapter (<b>eth1</b>) into Ethernet Switch Port 1, Milma Plant LAN (or 4G router) into Port 2, and your commissioning laptop into Port 3.",
+                "Switch ON Socket #2 (24V SMPS: verify Bar Light ON & Baumer rear green LED), then switch ON Socket #1 (Pi 5 27W PSU via UPS). Wait ~45 s for headless boot.",
+                "SSH into the Pi from your laptop (<b>ssh milma_kottayam@goosevision.local</b>) and verify BOTH interfaces and the Baumer camera ping:",
             ],
             "ip -4 addr show eth0 eth1\nip -4 route show 169.254.0.0/16\nping -c 3 -I eth0 169.254.123.85",
         ),
@@ -1114,10 +1115,10 @@ def build_engineer_handover_pdf(output_path: str) -> None:
             None,
         ),
         (
-            "STEP 7 — Provision Outbound-Only Tailscale Remote Support",
+            "STEP 7 — Verify Pre-Provisioned Pune Remote Support (Tailscale)",
             [
-                "Request a single-use pre-authorised <b>tag:milma-pi</b> auth key from Goose Engineering (Pune). Never pass the key as a CLI argument — enter it at the hidden prompt:",
-                "If plant LAN blocks internet, plug a dedicated 4G LTE router into <b>eth1</b> and run the exact same command.",
+                "Tailscale is already pre-provisioned on this Pi as <b>milma-vision-kottayam</b> (<b>100.83.12.49</b>, <b>tag:milma-pi</b>, expiry disabled). Once <b>eth1</b> has outbound internet via Plant LAN or a 4G router, Pune Engineering can immediately open <b>http://milma-vision-kottayam:5050</b> and SSH in.",
+                "If re-provisioning on a fresh SD card, enter a single-use pre-authorised <b>tag:milma-pi</b> key at the hidden prompt:",
             ],
             "cd ~/Crate-Counting-System\nsudo ./scripts/setup_tailscale.sh\n# Optional host firewall (review rules and type YES):\nsudo ./scripts/setup_tailscale.sh --firewall --lan-cidr 192.168.1.0/24",
         ),
@@ -1172,8 +1173,8 @@ def build_engineer_handover_pdf(output_path: str) -> None:
         ],
         [
             Paragraph("Low FPS (~6 FPS) / NCNN Failover", st["tbl_key"]),
-            Paragraph("Hailo-8L HAT seating or PCIe Gen 2 not active", st["tbl_cell"]),
-            Paragraph("Run <b>hailortcli fw-control identify</b>; check dtparam=pciex1_gen=2 in /boot/firmware/config.txt & reboot", st["tbl_cell"]),
+            Paragraph("Hailo-8L HAT seating or PCIe Gen 3 not active", st["tbl_cell"]),
+            Paragraph("Run <b>hailortcli fw-control identify</b>; check dtparam=pciex1_gen=3 in /boot/firmware/config.txt & reboot", st["tbl_cell"]),
         ],
         [
             Paragraph("Cannot reach :5050 on plant LAN", st["tbl_key"]),

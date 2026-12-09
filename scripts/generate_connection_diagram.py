@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Generate a print-ready A4 Landscape Field Engineer Connection & Wiring Diagram PDF
-for Milma Kottayam Dairy (Goose Industrial Solutions Pvt Ltd | Powered by MEXai).
+for Milma Kottayam Dairy — HEADLESS INDUSTRIAL APPLIANCE (No Local Screen).
+Goose Industrial Solutions Pvt Ltd | Powered by MEXai
 
 Output: Vision_Kottayam_Connection_Diagram.pdf
 Run:    python3 scripts/generate_connection_diagram.py
@@ -9,15 +10,13 @@ Run:    python3 scripts/generate_connection_diagram.py
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Optional
 
 from PIL import Image as PILImage
-from reportlab.graphics import renderPDF
-from reportlab.graphics.shapes import Circle, Drawing, Line, Polygon, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,15 +50,13 @@ W_24V_POS = colors.HexColor("#92400E")  # Brown — +24V DC (Baumer Brown wire)
 W_24V_GND = colors.HexColor("#1D4ED8")  # Blue — 0V DC GND (Baumer Blue wire)
 W_GIGE = colors.HexColor("#0284C7")     # Cyan/Azure — Direct GigE Camera (eth0)
 W_LAN = colors.HexColor("#15803D")      # Green — Plant LAN (eth1 via USB 3.0)
-W_HDMI = colors.HexColor("#7E22CE")     # Purple — Micro-HDMI to HDMI Video
-W_USB = colors.HexColor("#475569")      # Slate — USB-A to USB-C Touch/Data
+W_REMOTE = colors.HexColor("#7E22CE")   # Purple — Encrypted Tailscale Tunnel (Pune)
 C_DANGER = colors.HexColor("#B91C1C")
 C_AZURE_LIGHT = colors.HexColor("#18A8FF")
 C_AQUA = colors.HexColor("#14B8A6")
 
 
 def draw_logo(c: canvas.Canvas, path: str, x: float, y: float, max_h: float) -> float:
-    """Draw aspect-ratio preserved PNG logo at (x, y) bottom-left, returning drawn width."""
     if not os.path.exists(path):
         return 0.0
     with PILImage.open(path) as im:
@@ -77,7 +74,6 @@ def draw_header(c: canvas.Canvas, page_num: int, total_pages: int, subtitle: str
     c.setFillColor(C_AZURE_LIGHT)
     c.rect(0, PAGE_H - hh, PAGE_W, 2.2, stroke=0, fill=1)
 
-    # Left: Logos
     lx = 16
     ly = PAGE_H - hh + 10
     w1 = draw_logo(c, LOGO_GOOSE, lx, ly, 19)
@@ -91,15 +87,13 @@ def draw_header(c: canvas.Canvas, page_num: int, total_pages: int, subtitle: str
     w3 = draw_logo(c, LOGO_MILMA, lx, ly, 19)
     lx += w3 + 16
 
-    # Title
     c.setFillColor(C_WHITE)
     c.setFont("Helvetica-Bold", 11.5)
-    c.drawString(lx, PAGE_H - 18, "VISION — FIELD CONNECTION & WIRING DIAGRAM")
+    c.drawString(lx, PAGE_H - 18, "VISION — FIELD CONNECTION & WIRING DIAGRAM (HEADLESS)")
     c.setFillColor(colors.HexColor("#94A3B8"))
     c.setFont("Helvetica", 7.8)
     c.drawString(lx, PAGE_H - 29.5, subtitle)
 
-    # Right badge
     c.setFillColor(colors.HexColor("#1E293B"))
     c.roundRect(PAGE_W - 156, PAGE_H - 30, 140, 20, 4, stroke=0, fill=1)
     c.setFillColor(C_AZURE_LIGHT)
@@ -123,7 +117,7 @@ def draw_footer(c: canvas.Canvas) -> None:
     c.drawRightString(
         PAGE_W - 16,
         9.5,
-        "Vision Appliance v2.1  |  Local HMI: http://127.0.0.1:5050  |  LAN: http://goosevision.local:5050",
+        "Headless Edge Appliance v2.1  |  LAN: http://goosevision.local:5050  |  Pune: http://milma-vision-kottayam:5050",
     )
     c.restoreState()
 
@@ -146,12 +140,11 @@ def draw_zone(
     c.setDash(4, 2)
     c.roundRect(x, y, w, h, 7, stroke=1, fill=1)
     c.setDash()
-    # Zone header pill
-    tw = c.stringWidth(title, "Helvetica-Bold", 7.8) + 16
+    tw = c.stringWidth(title, "Helvetica-Bold", 7.6) + 16
     c.setFillColor(badge_color)
     c.roundRect(x + 8, y + h - 14, tw, 16, 3, stroke=0, fill=1)
     c.setFillColor(C_WHITE)
-    c.setFont("Helvetica-Bold", 7.6)
+    c.setFont("Helvetica-Bold", 7.5)
     c.drawString(x + 16, y + h - 8.5, title)
     c.restoreState()
 
@@ -172,13 +165,11 @@ def draw_box(
     bom_tag: Optional[str] = None,
 ) -> None:
     c.saveState()
-    # Card body
     c.setFillColor(fill_color)
     c.setStrokeColor(border_color)
     c.setLineWidth(1.0)
     c.roundRect(x, y, w, h, 5, stroke=1, fill=1)
 
-    # Header band
     hh = 17
     c.setFillColor(header_color)
     c.roundRect(x, y + h - hh, w, hh, 5, stroke=0, fill=1)
@@ -196,7 +187,6 @@ def draw_box(
         c.setFont("Helvetica-Bold", 6.3)
         c.drawCentredString(x + w - bw / 2 - 5, y + h - 10.7, bom_tag)
 
-    # Body text lines
     ty = y + h - hh - 10.5
     c.setFillColor(C_TEXT)
     for ln in lines:
@@ -219,19 +209,15 @@ def draw_box(
 
 
 def draw_port_pin(c: canvas.Canvas, x: float, y: float, label: str, side: str, color) -> None:
-    """Draw a colored connector dot + small pill label on a box edge."""
     c.saveState()
     c.setFillColor(color)
     c.setStrokeColor(C_WHITE)
     c.setLineWidth(1.0)
     c.circle(x, y, 3.6, stroke=1, fill=1)
 
-    c.setFont("Helvetica-Bold", 6.4)
-    lw = c.stringWidth(label, "Helvetica-Bold", 6.4) + 7
-    if side == "left":
-        px = x + 6
-    else:
-        px = x - lw - 6
+    c.setFont("Helvetica-Bold", 6.5)
+    lw = c.stringWidth(label, "Helvetica-Bold", 6.5) + 8
+    px = (x + 6) if side == "left" else (x - lw - 6)
     c.setFillColor(colors.HexColor("#F1F5F9"))
     c.setStrokeColor(color)
     c.setLineWidth(0.6)
@@ -268,7 +254,6 @@ def draw_wire(
     c.setDash()
 
     def _draw_arrow(x1, y1, x2, y2):
-        import math
         ang = math.atan2(y2 - y1, x2 - x1)
         sz = 5.5
         p1 = (x2, y2)
@@ -304,45 +289,40 @@ def build_page_1(c: canvas.Canvas) -> None:
         c,
         1,
         2,
-        "Complete Electrical, GigE Camera, Vision Lighting, Display & Plant LAN Wiring Schematic",
+        "Headless Electrical, Direct GigE Camera, 460x60 Bar Light, Dual-Gigabit LAN & Remote Support Schematic",
     )
     draw_footer(c)
 
     # =========================================================================
-    # 4 PHYSICAL ZONES
+    # 4 PHYSICAL ZONES (HEADLESS — NO LOCAL HDMI SCREEN)
     # =========================================================================
-    # Zone A: AC & 24V DC Power Distribution (Left)
     draw_zone(
         c, 16, 106, 206, 440,
         "ZONE A — POWER & DISTRIBUTION (IP65 PANEL)",
         C_BG_ZONE_PWR, colors.HexColor("#F59E0B"), colors.HexColor("#B45309"),
     )
 
-    # Zone B: Compute Core (Center)
     draw_zone(
         c, 240, 106, 260, 440,
-        "ZONE B — EDGE AI COMPUTE CORE (METAL CASE)",
+        "ZONE B — HEADLESS EDGE AI CORE (METAL CASE)",
         C_BG_ZONE_PI, colors.HexColor("#38BDF8"), W_GIGE,
     )
 
-    # Zone C: Overhead Conveyor Vision Assembly (Top Right)
     draw_zone(
         c, 538, 314, 282, 232,
         "ZONE C — OVERHEAD CONVEYOR MOUNT (WET ZONE)",
         C_BG_ZONE_CAM, C_AQUA, colors.HexColor("#0F766E"),
     )
 
-    # Zone D: Operator HMI & Plant LAN (Bottom Right)
     draw_zone(
         c, 538, 106, 282, 196,
-        "ZONE D — OPERATOR SCREEN & PLANT NETWORK",
+        "ZONE D — PLANT LAN, BROWSER HMI & PUNE ACCESS",
         C_BG_ZONE_OUT, colors.HexColor("#4ADE80"), W_LAN,
     )
 
     # =========================================================================
     # ZONE A BOXES — POWER
     # =========================================================================
-    # 1. AC Mains / UPS -> Switch Socket x2
     draw_box(
         c, 28, 440, 182, 84,
         "230V AC Mains + Switch Sockets (x2)",
@@ -350,13 +330,12 @@ def build_page_1(c: canvas.Canvas) -> None:
             "*Input: 230V AC 50Hz (Recommended: 600VA UPS)",
             "Socket #1: Official Pi 5 27W USB-C PSU",
             "Socket #2: 24V DC Industrial SMPS (AC Input)",
-            "Optional tap: 5V adapter for 7\" HDMI Screen",
+            "Power Ethernet Switch from spare tap / strip",
             "Protect with 6A MCB + Earth (PE) bonded",
         ],
-        header_color=W_AC, border_color=W_AC, bom_tag="#17",
+        header_color=W_AC, border_color=W_AC, bom_tag="#14",
     )
 
-    # 2. Official Pi 5 27W USB-C PSU
     draw_box(
         c, 28, 344, 182, 74,
         "Official Pi 5 Power Supply (27W)",
@@ -369,7 +348,6 @@ def build_page_1(c: canvas.Canvas) -> None:
         header_color=W_5V, border_color=W_5V, bom_tag="#5",
     )
 
-    # 3. 24V DC Industrial SMPS
     draw_box(
         c, 28, 224, 182, 92,
         "24V DC Industrial SMPS (60W-75W)",
@@ -383,7 +361,6 @@ def build_page_1(c: canvas.Canvas) -> None:
         header_color=W_24V_POS, border_color=W_24V_POS, bom_tag="#11, #8",
     )
 
-    # 4. 24V DC Terminal Block / Wago Splitter
     draw_box(
         c, 28, 120, 182, 80,
         "24V DC Terminal Block / Wago Bus",
@@ -398,41 +375,37 @@ def build_page_1(c: canvas.Canvas) -> None:
     )
 
     # =========================================================================
-    # ZONE B BOXES — COMPUTE CORE (PI 5 + HAILO + METAL CASE + USB ADAPTER)
+    # ZONE B BOXES — HEADLESS COMPUTE CORE (PI 5 + HAILO + METAL CASE + ETH1)
     # =========================================================================
     draw_box(
         c, 250, 232, 240, 292,
         "Raspberry Pi 5 (8GB) + Hailo-8L Stack",
         [
-            "*Enclosed in Metal Case (PI5-CASE-D) — keep vents clear",
+            "*Headless Appliance in Metal Case (keep vents clear)",
             "• SD Card (#2): High-Endurance OS + SQLite WAL DB",
             "• Active Cooler (#4): PWM Fan mounted on Pi 5 CPU",
-            "• Hailo-8L AI HAT+ (#3): 13 TOPS PCIe Gen 3 (16mm header)",
-            "• Auto-starts: milma-vision.service (:5050) + HDMI Kiosk",
-            "• Static eth0: 169.254.1.10/16 (baumer-gige, never-default)",
-            "• Optional: Pi 5 2-pin RTC Battery (offline timestamps)",
+            "• Hailo-8L AI HAT+ (#3): 13 TOPS PCIe Gen 3 (16mm hdr)",
+            "• Auto-starts: milma-vision.service (:5050) on boot",
+            "• Static eth0: 169.254.1.10/16 (baumer-gige, isolated)",
+            "• Pre-provisioned Tailscale: milma-vision-kottayam",
+            "• No local display required — accessed via browser",
         ],
-        header_color=C_NAVY, border_color=W_GIGE, bom_tag="#1-4, #15",
+        header_color=C_NAVY, border_color=W_GIGE, bom_tag="#1-4, #12",
     )
 
-    # Port pins on Raspberry Pi 5 box (y between 232 and 425)
-    # Left edge (x=250): USB-C 5V Power IN
+    # Clean 3 physical ports on the headless Pi 5
     draw_port_pin(c, 250, 380, "USB-C 5V IN", "left", W_5V)
-    # Right edge (x=490): ETH0, HDMI0, USB 2.0, USB 3.0
     draw_port_pin(c, 490, 412, "ETH0 (Onboard GigE)", "right", W_GIGE)
-    draw_port_pin(c, 490, 356, "HDMI0 (Next to USB-C)", "right", W_HDMI)
-    draw_port_pin(c, 490, 314, "USB 2.0 (Touch/KB)", "right", W_USB)
-    draw_port_pin(c, 490, 266, "USB 3.0 (Blue Port)", "right", W_LAN)
+    draw_port_pin(c, 490, 286, "USB 3.0 (Blue Port)", "right", W_LAN)
 
-    # USB 3.0 Gigabit Adapter box inside Zone B (bottom)
     draw_box(
         c, 250, 120, 240, 88,
-        "USB 3.0 Gigabit Adapter (eth1)  [ADD-ON]",
+        "USB 3.0 Gigabit Adapter (eth1)  [REQUIRED]",
         [
             "*Model: Zebronics ZEB-UTE101 / TP-Link UE300 (RTL8153)",
             "Plugs into Pi 5 Blue USB 3.0 port (plug-and-play)",
-            "Provides 1000 Mbps Plant LAN uplink (DHCP) outside",
-            "metal case — eliminates Faraday cage Wi-Fi lag!",
+            "Mandatory for headless unit inside metal case —",
+            "delivers 1000 Mbps Plant LAN & Pune Tailscale uplink",
             "!Keep Plant LAN on eth1; NEVER mix with camera eth0",
         ],
         header_color=W_LAN, border_color=W_LAN, bom_tag="CRITICAL",
@@ -460,39 +433,39 @@ def build_page_1(c: canvas.Canvas) -> None:
         "Vision Bar Light (460 x 60 mm)",
         [
             "*Power: 24V DC from SMPS Terminal Block (+24V / 0V)",
-            "• Mount beside/slightly angled over conveyor to avoid",
-            "  direct glare reflections on glossy milk pouches",
+            "• Mount beside/angled ~15-25 deg over conveyor to",
+            "  eliminate specular glare on glossy milk pouches",
             "• Keep bar light ON continuously during WB calibration",
         ],
         header_color=colors.HexColor("#0F766E"), border_color=C_AQUA, bom_tag="#10",
     )
 
     # =========================================================================
-    # ZONE D BOXES — OPERATOR DISPLAY & PLANT LAN SWITCH
+    # ZONE D BOXES — ETHERNET SWITCH + BROWSER HMI / PUNE TAILSCALE
     # =========================================================================
     draw_box(
-        c, 550, 210, 258, 74,
-        "7\" HDMI Operator Screen (Local Kiosk)",
+        c, 550, 210, 258, 76,
+        "Ethernet Switch (Plant LAN / 4G / Laptop)",
         [
-            "*Video: Micro-HDMI (#14) -> Pi 5 HDMI0 (plug BEFORE boot)",
-            "*Touch/Power: USB-A to USB-C (#13) -> Pi USB 2.0",
-            "  (Use dedicated 5V PSU if screen draws >1A backlight)",
-            "• Auto-boots http://127.0.0.1:5050 (100% offline 15 FPS)",
+            "*Port 1: Cat6 from Pi USB 3.0 Gigabit Adapter (eth1)",
+            "*Port 2: Uplink to Milma Plant LAN Router or 4G Router",
+            "*Port 3: Field Engineer Laptop (for on-site setup)",
+            "!NEVER connect Baumer Camera to this switch!",
         ],
-        header_color=W_HDMI, border_color=W_HDMI, bom_tag="#12-14",
+        header_color=W_LAN, border_color=W_LAN, bom_tag="#13",
     )
 
     draw_box(
-        c, 550, 118, 258, 78,
-        "Ethernet Switch -> Plant LAN / Laptop",
+        c, 550, 118, 258, 76,
+        "Browser HMI (Plant) & Pune Remote Support",
         [
-            "*Port 1: Cat6 from Pi USB 3.0 Gigabit Adapter (eth1)",
-            "*Port 2: Uplink to Milma Plant LAN Router / Switch",
-            "*Port 3: Commissioning Laptop / Supervisor PC",
-            "• Access: http://goosevision.local:5050 (or DHCP IP)",
-            "!NEVER connect Baumer Camera to this switch!",
+            "*Plant PC / Tablet / Phone (same LAN or Wi-Fi):",
+            "  http://goosevision.local:5050  (or DHCP IP:5050)",
+            "*Pune Remote Support (Tailscale — Outbound Only):",
+            "  http://milma-vision-kottayam:5050 (100.83.12.49)",
+            "• Controls protected by Supervisor PIN (read-only open)",
         ],
-        header_color=W_LAN, border_color=W_LAN, bom_tag="#16",
+        header_color=W_REMOTE, border_color=W_REMOTE, bom_tag="HMI",
     )
 
     # =========================================================================
@@ -504,10 +477,8 @@ def build_page_1(c: canvas.Canvas) -> None:
         label="230V AC", label_pos=(80, 429),
     )
 
-    # 2. Socket #2 -> 24V SMPS (230V AC, routed along left margin x=21)
-    draw_wire(
-        c, [(28, 456), (21, 456), (21, 290), (28, 290)], W_AC, width=2.2,
-    )
+    # 2. Socket #2 -> 24V SMPS (230V AC, left margin)
+    draw_wire(c, [(28, 456), (21, 456), (21, 290), (28, 290)], W_AC, width=2.2)
 
     # 3. 24V SMPS -> Terminal Block (+24V Brown & 0V Blue)
     draw_wire(c, [(95, 224), (95, 200)], W_24V_POS, width=2.2, label="+24V", label_pos=(73, 212))
@@ -519,7 +490,7 @@ def build_page_1(c: canvas.Canvas) -> None:
         label="5V / 5A", label_pos=(230, 392),
     )
 
-    # 5. Terminal Block (+24V / 0V) -> bottom wiring highway -> right margin outside Zones C/D
+    # 5. Terminal Block (+24V / 0V) -> bottom highway -> right margin -> Camera & Bar Light
     draw_wire(
         c,
         [(210, 166), (229, 166), (229, 98), (827, 98), (827, 468), (808, 468)],
@@ -544,42 +515,33 @@ def build_page_1(c: canvas.Canvas) -> None:
         label="Direct GigE", label_pos=(519, 446),
     )
 
-    # 7. Pi 5 HDMI0 -> Micro-HDMI to HDMI -> 7" HDMI Screen
+    # 7. Pi 5 USB 3.0 (Blue) -> USB 3.0 Gigabit Adapter (eth1)
     draw_wire(
         c,
-        [(490, 356), (526, 356), (526, 260), (550, 260)],
-        W_HDMI, width=2.2, arrow_end=True,
-        label="HDMI0", label_pos=(526, 308),
-    )
-
-    # 8. Pi 5 USB 2.0 -> USB-A to USB-C -> 7" Screen Touch
-    draw_wire(
-        c,
-        [(490, 314), (512, 314), (512, 240), (550, 240)],
-        W_USB, width=1.8, dashed=True, arrow_start=True, arrow_end=True,
-        label="USB", label_pos=(512, 276),
-    )
-
-    # 9. Pi 5 USB 3.0 (Blue) -> USB 3.0 Gigabit Adapter (eth1)
-    draw_wire(
-        c,
-        [(490, 266), (497, 266), (497, 218), (370, 218), (370, 208)],
+        [(490, 286), (506, 286), (506, 218), (370, 218), (370, 208)],
         W_LAN, width=2.2, arrow_start=True, arrow_end=True,
         label="USB 3.0", label_pos=(445, 218),
     )
 
-    # 10. USB 3.0 Gigabit Adapter (eth1) -> Ethernet Switch (Cat6 Plant LAN)
+    # 8. USB 3.0 Gigabit Adapter (eth1) -> Ethernet Switch Port 1 (Cat6 Plant LAN)
     draw_wire(
         c,
-        [(490, 160), (550, 160)],
+        [(490, 164), (519, 164), (519, 248), (550, 248)],
         W_LAN, width=2.5, arrow_start=True, arrow_end=True,
-        label="Cat6 eth1", label_pos=(519, 173),
+        label="Cat6 eth1", label_pos=(519, 206),
+    )
+
+    # 9. Ethernet Switch -> Browser HMI & Pune Tailscale Support
+    draw_wire(
+        c,
+        [(679, 210), (679, 194)],
+        W_REMOTE, width=2.2, dashed=True, arrow_start=True, arrow_end=True,
+        label="LAN / Tailscale", label_pos=(732, 202),
     )
 
     # =========================================================================
-    # BOTTOM BAR: COLOR LEGEND + CRITICAL FIELD WARNINGS (y=26..78)
+    # BOTTOM BAR: WIRE COLOR LEGEND + CRITICAL FIELD RULES
     # =========================================================================
-    # Left: Wire Color Legend
     c.saveState()
     c.setFillColor(C_BG_LIGHT)
     c.setStrokeColor(C_BORDER)
@@ -596,8 +558,7 @@ def build_page_1(c: canvas.Canvas) -> None:
         (W_24V_GND, "0V DC GND (Blue)", False),
         (W_GIGE, "Direct GigE eth0 (Camera)", False),
         (W_LAN, "Plant LAN eth1 (USB 3.0)", False),
-        (W_HDMI, "Micro-HDMI Video", False),
-        (W_USB, "USB-A to C Touch/Data", True),
+        (W_REMOTE, "Browser HMI / Tailscale VPN", True),
     ]
     for idx, (col, text, dsh) in enumerate(legend_items):
         row = idx // 4
@@ -614,7 +575,6 @@ def build_page_1(c: canvas.Canvas) -> None:
         c.setFont("Helvetica", 6.8)
         c.drawString(lx + 20, ly, text)
 
-    # Right: Critical DO-NOT Callout
     c.setFillColor(C_BG_DANGER)
     c.setStrokeColor(C_DANGER)
     c.setLineWidth(1.2)
@@ -625,8 +585,8 @@ def build_page_1(c: canvas.Canvas) -> None:
     c.setFillColor(C_TEXT)
     c.setFont("Helvetica", 6.9)
     c.drawString(533, 54, "1. NEVER connect Baumer Camera to the Ethernet Switch (direct to Pi eth0 ONLY).")
-    c.drawString(533, 43.5, "2. NEVER rely on Pi internal Wi-Fi inside the Metal Case (use USB 3.0 eth1).")
-    c.drawString(533, 33, "3. Plug 7\" HDMI0 cable BEFORE powering on Pi 5 so fullscreen kiosk auto-scales.")
+    c.drawString(533, 43.5, "2. NEVER rely on Pi internal Wi-Fi inside the Metal Case — always use USB 3.0 eth1.")
+    c.drawString(533, 33, "3. Headless unit: access HMI via Plant PC/Tablet/Laptop on Switch or Pune Tailscale.")
     c.restoreState()
 
 
@@ -637,14 +597,12 @@ def draw_table(
     col_widths: list[float],
     headers: list[str],
     rows: list[list[str]],
-    row_h: float = 17.5,
+    row_h: float = 18.5,
     header_h: float = 19,
     font_size: float = 7.0,
 ) -> float:
-    """Draw a clean vector engineering table and return bottom y coordinate."""
     c.saveState()
     total_w = sum(col_widths)
-    # Header
     y = top_y - header_h
     c.setFillColor(C_NAVY)
     c.rect(x, y, total_w, header_h, stroke=0, fill=1)
@@ -655,7 +613,6 @@ def draw_table(
         c.drawString(cx + 5, y + 6, htext)
         cx += w
 
-    # Rows
     for r_idx, row in enumerate(rows):
         y -= row_h
         bg = C_WHITE if r_idx % 2 == 0 else C_BG_LIGHT
@@ -678,10 +635,9 @@ def draw_table(
                 c.setFont("Helvetica", font_size)
                 c.setFillColor(C_MUTED)
                 txt = cell
-            c.drawString(cx + 5, y + 5.5, txt)
+            c.drawString(cx + 5, y + 6.0, txt)
             cx += w
 
-    # Outer border
     c.setStrokeColor(C_BORDER)
     c.setLineWidth(0.8)
     c.rect(x, y, total_w, top_y - y, stroke=1, fill=0)
@@ -694,17 +650,17 @@ def build_page_2(c: canvas.Canvas) -> None:
         c,
         2,
         2,
-        "Port-by-Port Cable Map, Baumer M8 Pinout, System Signal Flow & Power-On Sequence",
+        "Port-by-Port Cable Schedule (Headless), Baumer M8 Pinout, Signal Flow & Power-On Sequence",
     )
     draw_footer(c)
 
     # =========================================================================
-    # SECTION 1: END-TO-END SYSTEM SIGNAL & DATA FLOW (TOP STRIP)
+    # SECTION 1: END-TO-END HEADLESS ARCHITECTURE & DATA FLOW
     # =========================================================================
     c.saveState()
     c.setFillColor(C_SLATE)
     c.setFont("Helvetica-Bold", 8.8)
-    c.drawString(16, PAGE_H - 54, "1. SYSTEM ARCHITECTURE & LIVE DATA FLOW")
+    c.drawString(16, PAGE_H - 54, "1. HEADLESS SYSTEM ARCHITECTURE & LIVE DATA FLOW")
     c.restoreState()
 
     flow_y = PAGE_H - 118
@@ -728,66 +684,63 @@ def build_page_2(c: canvas.Canvas) -> None:
         header_color=colors.HexColor("#0F766E"), border_color=C_AQUA, title_size=7.6, body_size=6.6,
     )
     draw_box(
-        c, 534, flow_y, 138, flow_h,
-        "4A. Line-Side Kiosk",
-        ["7\" Screen on Pi HDMI0", "127.0.0.1:5050 Fullscreen", "100% Offline @ 15 FPS"],
-        header_color=W_HDMI, border_color=W_HDMI, title_size=7.6, body_size=6.6,
+        c, 534, flow_y, 140, flow_h,
+        "4A. Plant LAN Browser",
+        ["USB 3.0 eth1 -> Switch", "PC / Tablet / Laptop HMI", "goosevision.local:5050"],
+        header_color=W_LAN, border_color=W_LAN, title_size=7.6, body_size=6.6,
     )
     draw_box(
         c, 692, flow_y, 134, flow_h,
-        "4B. Plant LAN & Reports",
-        ["USB 3.0 eth1 -> Switch", "goosevision.local:5050", "PIN-Protected CSV / PDF"],
-        header_color=W_LAN, border_color=W_LAN, title_size=7.6, body_size=6.6,
+        "4B. Pune Remote Access",
+        ["Tailscale VPN (Outbound)", "milma-vision-kottayam:5050", "Live Tuning, SSH & Reports"],
+        header_color=W_REMOTE, border_color=W_REMOTE, title_size=7.6, body_size=6.6,
     )
 
     mid_y = flow_y + flow_h / 2
     draw_wire(c, [(164, mid_y), (186, mid_y)], W_GIGE, width=2.2)
     draw_wire(c, [(338, mid_y), (360, mid_y)], C_NAVY, width=2.2)
-    # Parallel outputs from Stage 3 (Counting & Audit DB) to BOTH 4A (Local HDMI Kiosk) and 4B (Plant LAN)
-    draw_wire(c, [(512, mid_y), (534, mid_y)], W_HDMI, width=2.2)
+    draw_wire(c, [(512, mid_y), (534, mid_y)], W_LAN, width=2.2)
     draw_wire(
         c,
         [(512, flow_y + 10), (523, flow_y + 10), (523, flow_y - 7), (759, flow_y - 7), (759, flow_y)],
-        W_LAN, width=2.0,
+        W_REMOTE, width=2.0, dashed=True,
     )
 
     # =========================================================================
-    # SECTION 2: PORT-BY-PORT CONNECTION TABLE (LEFT/MAIN)
+    # SECTION 2: PORT-BY-PORT CONNECTION TABLE (C1-C8 — NO SCREEN)
     # =========================================================================
     c.saveState()
     c.setFillColor(C_SLATE)
     c.setFont("Helvetica-Bold", 8.8)
-    c.drawString(16, PAGE_H - 138, "2. PORT-BY-PORT WIRING & CONNECTION SCHEDULE")
+    c.drawString(16, PAGE_H - 140, "2. PORT-BY-PORT WIRING & CONNECTION SCHEDULE (HEADLESS KIT)")
     c.restoreState()
 
     conn_rows = [
-        ["C1", "Switch Socket #1 (230V AC)", "Official Pi 5 27W PSU (#5)", "Pi 5 USB-C Power-IN", "Use UPS; verify green LED after boot"],
-        ["C2", "Switch Socket #2 (230V AC)", "AC Mains Cord (#8)", "24V SMPS L / N / Earth (#11)", "Confirm 60W-75W (24V >= 2.5A)"],
+        ["C1", "Switch Socket #1 (230V AC)", "Official Pi 5 27W PSU (#5)", "Pi 5 USB-C Power-IN", "Use 600VA UPS; verify steady green LED on Pi"],
+        ["C2", "Switch Socket #2 (230V AC)", "AC Mains Cord (#8)", "24V SMPS L / N / Earth (#11)", "Confirm 60W-75W (24V >= 2.5A-3A)"],
         ["C3", "24V SMPS (+24V / 0V)", "24V DC Terminal / Wago", "Baumer M8: Brown(+24V) Blue(0V)", "!Insulate other 6 wires individually"],
-        ["C4", "24V SMPS (+24V / 0V)", "24V DC Terminal / Wago", "Vision Bar Light 460x60 (#10)", "Verify polarity; angle to avoid glare"],
-        ["C5", "Pi 5 Onboard ETH0 (Built-in)", "Cat6 GigE Cable (#9)", "Baumer VCXG.2-32C RJ45 (#6)", "!DIRECT ONLY — never via switch"],
-        ["C6", "Pi 5 HDMI0 (Next to USB-C)", "Micro-HDMI to HDMI (#14)", "7\" HDMI Screen Video IN (#12)", "Plug BEFORE power-on for kiosk"],
-        ["C7", "Pi 5 USB 2.0 Port", "USB-A to USB-C Cable (#13)", "7\" Screen Touch / Power (#12)", "Use dedicated 5V PSU if screen >1A"],
-        ["C8", "Pi 5 Blue USB 3.0 Port", "USB 3.0 GigE Adapter (eth1)", "Ethernet Switch Port 1 (#16)", "RTL8153 (ZEB-UTE101 / UE300)"],
-        ["C9", "Ethernet Switch Port 2 (#16)", "Cat6 Patch Cable (Extra)", "Milma Plant LAN / Router", "Serves http://goosevision.local:5050"],
-        ["C10", "Pi 5 Internal Stack (#1-4)", "PCIe FFC + 16mm Header", "Hailo-8L HAT + Active Cooler", "Check ribbon seated inside Metal Case"],
+        ["C4", "24V SMPS (+24V / 0V)", "24V DC Terminal / Wago", "Vision Bar Light 460x60 (#10)", "Verify polarity; tilt ~15-25 deg to avoid glare"],
+        ["C5", "Pi 5 Onboard ETH0 (Built-in)", "Cat6 GigE Cable (#9)", "Baumer VCXG.2-32C RJ45 (#6)", "!DIRECT ONLY — never connect via switch"],
+        ["C6", "Pi 5 Blue USB 3.0 Port", "USB 3.0 GigE Adapter (eth1)", "Ethernet Switch Port 1 (#13)", "RTL8153 (ZEB-UTE101 / UE300) — REQUIRED"],
+        ["C7", "Ethernet Switch Port 2 (#13)", "Cat6 Patch Cable (Extra)", "Milma Plant LAN / 4G Router", "Plant HMI (:5050) + Pune Tailscale internet"],
+        ["C8", "Ethernet Switch Port 3 (#13)", "Cat6 Patch Cable (Extra)", "Commissioning Laptop / PC", "Open http://goosevision.local:5050 on site"],
     ]
     tbl_bottom = draw_table(
         c,
         16,
-        PAGE_H - 144,
+        PAGE_H - 147,
         col_widths=[30, 148, 148, 182, 302],
         headers=["ID", "Source (From)", "Cable / Interface", "Destination (To)", "Engineer Check & Safety Note"],
         rows=conn_rows,
-        row_h=17.5,
-        header_h=19,
-        font_size=6.9,
+        row_h=19.5,
+        header_h=20,
+        font_size=7.0,
     )
 
     # =========================================================================
     # SECTION 3 (BOTTOM LEFT): BAUMER 8-PIN M8 WIRE COLOR REFERENCE
     # =========================================================================
-    sec3_top = tbl_bottom - 16
+    sec3_top = tbl_bottom - 20
     c.saveState()
     c.setFillColor(C_SLATE)
     c.setFont("Helvetica-Bold", 8.8)
@@ -808,20 +761,20 @@ def build_page_2(c: canvas.Canvas) -> None:
         col_widths=[78, 132, 180],
         headers=["Wire Color", "Baumer Signal", "Kottayam Field Action"],
         rows=m8_rows,
-        row_h=16.5,
+        row_h=17.5,
         header_h=18,
-        font_size=6.7,
+        font_size=6.8,
     )
 
     # =========================================================================
-    # SECTION 4 (BOTTOM RIGHT): 6-STEP SAFE POWER-ON & HANDOVER SEQUENCE
+    # SECTION 4 (BOTTOM RIGHT): 6-STEP HEADLESS POWER-ON & HANDOVER SEQUENCE
     # =========================================================================
     c.saveState()
     c.setFillColor(C_SLATE)
     c.setFont("Helvetica-Bold", 8.8)
-    c.drawString(422, sec3_top + 4, "4. FIELD POWER-ON & COMMISSIONING SEQUENCE (IN ORDER)")
+    c.drawString(422, sec3_top + 4, "4. HEADLESS POWER-ON & COMMISSIONING SEQUENCE")
 
-    box_h = 101
+    box_h = 105.5
     box_y = sec3_top - 2 - box_h
     c.setFillColor(C_BG_LIGHT)
     c.setStrokeColor(C_BORDER)
@@ -829,30 +782,30 @@ def build_page_2(c: canvas.Canvas) -> None:
     c.roundRect(422, box_y, 404, box_h, 5, stroke=1, fill=1)
 
     steps = [
-        ("1.", "Verify all mechanical mounts & cables (HDMI0 + Baumer eth0 + 24V polarity) BEFORE power."),
-        ("2.", "Switch ON Socket #2 (24V SMPS): confirm 460x60 Bar Light glows & Baumer rear LED is GREEN."),
-        ("3.", "Switch ON Socket #1 (Pi 5 27W PSU): wait ~45 s for fullscreen Vision kiosk on 7\" screen."),
-        ("4.", "Unlock HMI (PIN: 098765) -> Rotate orientation -> Adjust Exposure -> Calibrate WB on grey card."),
-        ("5.", "Save WB profile (\"Milma Kottayam - Line 1\") & confirm green badge reads WB: LOCKED."),
-        ("6.", "Click RESET (type RESET) -> run 10 test crates -> verify 15 FPS, 0 drops & export sample PDF."),
+        ("1.", "Verify mounts & cables: Baumer direct -> eth0, USB 3.0 eth1 -> Switch, 24V polarity."),
+        ("2.", "Switch ON Socket #2 (24V SMPS): confirm 460x60 Bar Light glows & Baumer LED is GREEN."),
+        ("3.", "Switch ON Socket #1 (Pi 5 27W PSU) + Ethernet Switch: wait ~45 s for Pi boot."),
+        ("4.", "Open http://goosevision.local:5050 on Plant PC/Laptop (or Pune opens Tailscale :5050)."),
+        ("5.", "Unlock HMI (PIN: 098765) -> Rotate -> Focus 6mm lens -> Calibrate WB -> WB: LOCKED."),
+        ("6.", "Click RESET (type RESET) -> run 10 test crates -> verify 15 FPS & export sample PDF."),
     ]
-    sy = sec3_top - 17
+    sy = sec3_top - 18
     for num, txt in steps:
         c.setFillColor(W_GIGE)
-        c.setFont("Helvetica-Bold", 7.2)
+        c.setFont("Helvetica-Bold", 7.3)
         c.drawString(431, sy, num)
         c.setFillColor(C_TEXT)
-        c.setFont("Helvetica", 7.0)
+        c.setFont("Helvetica", 7.1)
         c.drawString(444, sy, txt)
-        sy -= 14.8
+        sy -= 15.2
     c.restoreState()
 
 
 def main() -> None:
     c = canvas.Canvas(OUT_PDF, pagesize=landscape(A4))
-    c.setTitle("Vision Field Connection & Wiring Diagram - Milma Kottayam")
+    c.setTitle("Vision Field Connection & Wiring Diagram (Headless) - Milma Kottayam")
     c.setAuthor("Goose Industrial Solutions Pvt Ltd")
-    c.setSubject("Hardware Connection & Wiring Diagram for Milma Kottayam Dairy")
+    c.setSubject("Headless Hardware Connection & Wiring Diagram for Milma Kottayam Dairy")
 
     build_page_1(c)
     c.showPage()
