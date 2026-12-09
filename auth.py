@@ -226,7 +226,7 @@ class SupervisorAuthManager:
         max_failures: int = 5,
         lockout_s: int = 60,
         lockout_schedule_s: Tuple[int, ...] = DEFAULT_LOCKOUT_SCHEDULE_S,
-        time_fn: Callable[[], float] = time.time,
+        time_fn: Optional[Callable[[], float]] = None,
     ):
         self.auth_path = auth_path
         self.secret_path = secret_path
@@ -236,7 +236,10 @@ class SupervisorAuthManager:
         self.lockout_schedule_s: Tuple[int, ...] = (
             tuple(int(s) for s in lockout_schedule_s) if lockout_schedule_s else (self.lockout_s,)
         )
-        self._time = time_fn
+        # Use wall clock for persistent session timestamps and monotonic clock for in-memory
+        # lockouts (immune to NTP steps on Pi 5), while allowing unit tests to inject a single clock.
+        self._time: Callable[[], float] = time_fn if time_fn is not None else time.time
+        self._mono: Callable[[], float] = time_fn if time_fn is not None else time.monotonic
 
         self._lock = threading.Lock()
         self._auth_mtime_ns: Optional[int] = None
@@ -323,14 +326,20 @@ class SupervisorAuthManager:
         return record
 
     def get_lockout_remaining(self, client_ip: str) -> int:
-        now = self._time()
+        now = self._mono()
         with self._lock:
             entry = self._rate_limits.get(client_ip)
             if not entry:
                 return 0
-            rem = entry.get("locked_until", 0.0) - now
+            locked_until = entry.get("locked_until", 0.0)
+            if locked_until <= 0.0:
+                return 0
+            rem = locked_until - now
             if rem <= 0:
+                # Clear expired lockout AND reset failure streak so polling /api/status
+                # does not leave failures >= max_failures and cause a 1-typo escalation.
                 entry["locked_until"] = 0.0
+                entry["failures"] = 0
                 return 0
             return int(rem + 0.999)
 
@@ -343,7 +352,7 @@ class SupervisorAuthManager:
           - 'OK'
           - 'INVALID'
         """
-        now = self._time()
+        now = self._mono()
         with self._lock:
             record = self._reload_if_changed_locked()
             if record is None:

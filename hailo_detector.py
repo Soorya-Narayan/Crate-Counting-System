@@ -99,6 +99,7 @@ class HailoYOLODetector:
         self.hef_path = hef_path
         self.names = names or dict(MILMA_DEFAULT_NAMES)
         self._lock = threading.Lock()
+        self._closed = False
 
         self.hef = HEF(hef_path)
         self.vdevice = VDevice()
@@ -121,10 +122,17 @@ class HailoYOLODetector:
 
         self._ng_ctx = self.network_group.activate(self.network_group_params)
         self._ng_ctx.__enter__()
-        self._infer_ctx = InferVStreams(
-            self.network_group, self.input_vstreams_params, self.output_vstreams_params
-        )
-        self._pipeline = self._infer_ctx.__enter__()
+        try:
+            self._infer_ctx = InferVStreams(
+                self.network_group, self.input_vstreams_params, self.output_vstreams_params
+            )
+            self._pipeline = self._infer_ctx.__enter__()
+        except Exception:
+            try:
+                self._ng_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+            raise
 
         # Initialize ByteTrack tracker (reuses Ultralytics' proven BYTETracker)
         self._tracker = self._init_bytetracker()
@@ -262,6 +270,12 @@ class HailoYOLODetector:
         inp_rgb, scale, pad = self._letterbox(frame)
         inp_batch = np.expand_dims(inp_rgb, axis=0)
         with self._lock:
+            if self._closed:
+                return (
+                    np.empty((0, 4), dtype=np.float32),
+                    np.empty((0,), dtype=np.int32),
+                    np.empty((0,), dtype=np.float32),
+                )
             raw_outputs = self._pipeline.infer({self.input_vstream_info.name: inp_batch})
         return self._parse_hailo_outputs(raw_outputs, h, w, scale, pad, conf, iou)
 
@@ -314,12 +328,16 @@ class HailoYOLODetector:
         return [SimpleNamespace(boxes=_BoxesCollection(xyxy, cls_ids, confs, track_ids))]
 
     def close(self):
-        try:
-            self._infer_ctx.__exit__(None, None, None)
-        except Exception:
-            pass
-        try:
-            self._ng_ctx.__exit__(None, None, None)
-        except Exception:
-            pass
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                self._infer_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+            try:
+                self._ng_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
 

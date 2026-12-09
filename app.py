@@ -142,9 +142,20 @@ else:
         inference_engine = "NCNN ARM64" if custom_weights.endswith("_ncnn_model") else "PYTORCH"
     print(f"✓ Milma YOLO model ready [{inference_engine}] ({len(yolo_model.names)} classes: {list(yolo_model.names.values())}).")
 
-def _graceful_shutdown(signum, frame):
-    """Flush queued DB audits and release Baumer CCP + Hailo-8L PCIe vDMA cleanly on stop/restart."""
+_shutdown_event = threading.Event()
+_shutdown_pipe_r, _shutdown_pipe_w = os.pipe()
+_shutdown_signaled = False
+
+
+def _perform_graceful_shutdown(signum: int) -> None:
+    """Run in normal thread context (never directly inside a POSIX signal handler)."""
     logger.info(f"Received signal {signum} — draining DB writer queue & releasing hardware cleanly...")
+    _shutdown_event.set()
+    try:
+        if video_thread is not None and video_thread.is_alive():
+            video_thread.join(timeout=1.0)
+    except Exception:
+        pass
     try:
         db_writer.shutdown(timeout_s=5.0)
     except Exception as e:
@@ -160,6 +171,28 @@ def _graceful_shutdown(signum, frame):
     except Exception:
         pass
     os._exit(0)
+
+
+def _shutdown_watcher_thread() -> None:
+    try:
+        data = os.read(_shutdown_pipe_r, 1)
+        sig = data[0] if data else signal.SIGTERM
+    except OSError:
+        sig = signal.SIGTERM
+    _perform_graceful_shutdown(sig)
+
+
+def _graceful_shutdown(signum, frame):
+    """Async-signal-safe POSIX signal handler: wakes watcher thread via self-pipe without locks."""
+    global _shutdown_signaled
+    if _shutdown_signaled:
+        return
+    _shutdown_signaled = True
+    try:
+        os.write(_shutdown_pipe_w, bytes([int(signum) & 0xFF]))
+    except OSError:
+        os._exit(0)
+
 
 signal.signal(signal.SIGTERM, _graceful_shutdown)
 signal.signal(signal.SIGINT, _graceful_shutdown)
@@ -185,7 +218,10 @@ def _normalize_rotation(deg: Any) -> int:
     return val if val in (0, 90, 180, 270) else 180
 
 
-def _read_camera_config() -> Dict[str, Any]:
+_camera_config_lock = threading.Lock()
+
+
+def _read_camera_config_unlocked() -> Dict[str, Any]:
     try:
         if os.path.exists(CAMERA_CONFIG_PATH):
             with open(CAMERA_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -197,28 +233,34 @@ def _read_camera_config() -> Dict[str, Any]:
     return {}
 
 
+def _read_camera_config() -> Dict[str, Any]:
+    with _camera_config_lock:
+        return _read_camera_config_unlocked()
+
+
 def _write_camera_config(patch: Dict[str, Any]) -> None:
-    try:
-        cfg_dir = os.path.dirname(CAMERA_CONFIG_PATH) or "."
-        os.makedirs(cfg_dir, exist_ok=True)
-        cfg = _read_camera_config()
-        cfg.update(patch)
-        tmp_path = f"{CAMERA_CONFIG_PATH}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, CAMERA_CONFIG_PATH)
+    with _camera_config_lock:
         try:
-            dir_fd = os.open(cfg_dir, os.O_RDONLY)
+            cfg_dir = os.path.dirname(CAMERA_CONFIG_PATH) or "."
+            os.makedirs(cfg_dir, exist_ok=True)
+            cfg = _read_camera_config_unlocked()
+            cfg.update(patch)
+            tmp_path = f"{CAMERA_CONFIG_PATH}.tmp.{os.getpid()}.{threading.get_ident()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, CAMERA_CONFIG_PATH)
             try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
-    except Exception as e:
-        logger.warning(f"Could not persist {CAMERA_CONFIG_PATH}: {e}")
+                dir_fd = os.open(cfg_dir, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
+        except Exception as e:
+            logger.warning(f"Could not persist {CAMERA_CONFIG_PATH}: {e}")
 
 
 def _load_camera_rotation() -> int:
@@ -319,9 +361,18 @@ detection_filters = {
 }
 
 counting_lock = threading.Lock()
+shift_rotation_lock = threading.Lock()
+_committed_state_lock = threading.Lock()
 _restored_last_crate = shift_logger.get_last_crate_audit()
 _last_committed_shift: Dict[str, Any] = dict(_restored_shift)
 _last_committed_crate: Optional[Dict[str, Any]] = dict(_restored_last_crate) if _restored_last_crate else None
+
+
+def _get_committed_snapshot() -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    with _committed_state_lock:
+        return dict(_last_committed_shift), (dict(_last_committed_crate) if _last_committed_crate else None)
+
+
 counting_engine = CrateCountingEngine(
     initial_total_crates=int(_restored_shift.get("total_crates", 0)),
     initial_total_pouches=int(_restored_shift.get("total_pouches", 0)),
@@ -349,23 +400,25 @@ def reconcile_totals_from_db() -> Dict[str, Any]:
     try:
         db_shift = shift_logger.get_active_shift()
         db_last = shift_logger.get_last_crate_audit()
-        if db_shift:
-            _last_committed_shift = dict(db_shift)
-        _last_committed_crate = dict(db_last) if db_last else None
+        with _committed_state_lock:
+            if db_shift:
+                _last_committed_shift = dict(db_shift)
+            _last_committed_crate = dict(db_last) if db_last else None
     except Exception as e:
         logger.warning(f"Could not read active shift from SQLite during reconciliation: {e}")
 
-    c_crates = int(_last_committed_shift.get("total_crates", 0))
-    c_pouches = int(_last_committed_shift.get("total_pouches", 0))
-    c_low_conf = int(_last_committed_shift.get("low_confidence_crates", 0))
+    shift_snap, crate_snap = _get_committed_snapshot()
+    c_crates = int(shift_snap.get("total_crates", 0))
+    c_pouches = int(shift_snap.get("total_pouches", 0))
+    c_low_conf = int(shift_snap.get("low_confidence_crates", 0))
 
     with counting_lock:
         counting_engine.sync_committed_totals(
             total_crates=c_crates,
             total_pouches=c_pouches,
-            last_crate=_last_committed_crate,
+            last_crate=crate_snap,
         )
-        if _last_committed_crate is None:
+        if crate_snap is None:
             counting_engine.last_audit_status = "AWAITING CRATE"
             counting_engine.last_audit_class = "badge-warn"
         audit_status = counting_engine.last_audit_status
@@ -377,7 +430,7 @@ def reconcile_totals_from_db() -> Dict[str, Any]:
     tracker_state["last_audit_class"] = audit_class
 
     with frame_cond:
-        latest_telemetry["active_shift"] = dict(_last_committed_shift)
+        latest_telemetry["active_shift"] = dict(shift_snap)
         latest_telemetry["total_counted_crates"] = c_crates
         latest_telemetry["total_counted_pouches"] = c_pouches
         latest_telemetry["low_confidence_crates"] = c_low_conf
@@ -385,7 +438,7 @@ def reconcile_totals_from_db() -> Dict[str, Any]:
         latest_telemetry["last_audit_class"] = audit_class
         latest_telemetry["db_health"] = get_db_health_status()
 
-    return dict(_last_committed_shift)
+    return dict(shift_snap)
 
 
 def persist_crossed_crate_event(ev: Dict[str, Any]) -> bool:
@@ -933,36 +986,40 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     line_y = int(tripwire_settings.get("y_norm", 0.52) * h)
     now_time = time.monotonic()
 
-    with counting_lock:
-        count_res = counting_engine.process_frame(
-            crate_items=crate_items,
-            pouch_items=pouch_items,
-            line_y=line_y,
-            now_time=now_time,
-            detect_crates=detect_crates,
-            detect_pouches=detect_pouches,
-        )
-
-    for ev in count_res["crossed_events"]:
-        tracker_state["pulse_frames"] = 8
-        db_writer.enqueue(ev)
-
-    if count_res["crossed_events"]:
-        # Keep displayed shift totals strictly reconciled with SQLite's last committed record;
-        # the async DB writer thread commits & updates totals milliseconds later without blocking video.
-        c_crates = int(_last_committed_shift.get("total_crates", 0))
-        c_pouches = int(_last_committed_shift.get("total_pouches", 0))
+    # Serialize crossing enqueue against /api/shift/new and /api/shift/reset_all so no
+    # crate can slip between db_writer.drain() and shift rotation, and sync to SQLite's
+    # committed totals BEFORE enqueueing so a fast DB commit can never be rolled back.
+    with shift_rotation_lock:
         with counting_lock:
-            counting_engine.sync_committed_totals(
-                total_crates=c_crates,
-                total_pouches=c_pouches,
-                last_crate=_last_committed_crate,
+            count_res = counting_engine.process_frame(
+                crate_items=crate_items,
+                pouch_items=pouch_items,
+                line_y=line_y,
+                now_time=now_time,
+                detect_crates=detect_crates,
+                detect_pouches=detect_pouches,
             )
-            count_res["total_counted_crates"] = counting_engine.total_counted_crates
-            count_res["total_counted_pouches"] = counting_engine.total_counted_pouches
-            if detect_pouches:
-                count_res["last_audit_status"] = counting_engine.last_audit_status
-                count_res["last_audit_class"] = counting_engine.last_audit_class
+            if count_res["crossed_events"]:
+                shift_snap, crate_snap = _get_committed_snapshot()
+                c_crates = int(shift_snap.get("total_crates", 0))
+                c_pouches = int(shift_snap.get("total_pouches", 0))
+                counting_engine.sync_committed_totals(
+                    total_crates=c_crates,
+                    total_pouches=c_pouches,
+                    last_crate=crate_snap,
+                )
+                if crate_snap is None:
+                    counting_engine.last_audit_status = "AWAITING CRATE"
+                    counting_engine.last_audit_class = "badge-warn"
+                count_res["total_counted_crates"] = counting_engine.total_counted_crates
+                count_res["total_counted_pouches"] = counting_engine.total_counted_pouches
+                if detect_pouches:
+                    count_res["last_audit_status"] = counting_engine.last_audit_status
+                    count_res["last_audit_class"] = counting_engine.last_audit_class
+
+        for ev in count_res["crossed_events"]:
+            tracker_state["pulse_frames"] = 8
+            db_writer.enqueue(ev)
 
     approaching_pouches = count_res["approaching_crate_pouches"]
     loose_pouches_in_view = count_res["loose_pouches_in_view"]
@@ -1319,11 +1376,22 @@ class BaumerStreamController:
         elif cam is not None:
             self.timeout_count += 1
 
-        ref_t = self.last_good_frame_time if self.last_good_frame_time is not None else self.connected_since
-        gap_s = max(0.0, float(now_s) - ref_t) if ref_t is not None else self.standby_after_s
-        needs_reconnect = (cam is not None) and (ref_t is not None) and (gap_s >= self.reconnect_after_s)
+        # Standby decision uses time since last good frame (so a long disconnect stays on
+        # standby rather than flashing a stale frame).
+        standby_ref_t = self.last_good_frame_time if self.last_good_frame_time is not None else self.connected_since
+        standby_gap_s = max(0.0, float(now_s) - standby_ref_t) if standby_ref_t is not None else self.standby_after_s
 
-        if self.last_good_jpeg is not None and gap_s < self.standby_after_s:
+        # Reconnect decision uses the LATER of last_good_frame_time and connected_since so a
+        # freshly reconnected camera always gets a full reconnect_after_s grace period to
+        # deliver its first frame without thrashing in an immediate disconnect loop.
+        if self.last_good_frame_time is not None and self.connected_since is not None:
+            reconnect_ref_t = max(self.last_good_frame_time, self.connected_since)
+        else:
+            reconnect_ref_t = self.connected_since if self.connected_since is not None else self.last_good_frame_time
+        reconnect_gap_s = max(0.0, float(now_s) - reconnect_ref_t) if reconnect_ref_t is not None else 0.0
+        needs_reconnect = (cam is not None) and (reconnect_ref_t is not None) and (reconnect_gap_s >= self.reconnect_after_s)
+
+        if self.last_good_jpeg is not None and standby_gap_s < self.standby_after_s:
             self.standby_active = False
             return {
                 "kind": "hold_last_good",
@@ -1408,6 +1476,9 @@ def video_capture_worker():
     current_fps = 0.0
     baumer_last_error = ""
     last_baumer_attempt = 0.0
+    baumer_retry_backoff_s = 2.0
+    baumer_last_warn_t = 0.0
+    baumer_last_warn_msg = ""
 
     def _process_baumer_raw(raw_frame: np.ndarray):
         rh, rw = raw_frame.shape[:2]
@@ -1420,7 +1491,7 @@ def video_capture_worker():
         enhanced = enhance_lens_frame(raw_frame, is_linear_input=True)
         return process_frame_detections(enhanced)
 
-    while True:
+    while not _shutdown_event.is_set():
       try:
         frame = None
 
@@ -1433,11 +1504,14 @@ def video_capture_worker():
                 webcam_cap = None
 
             now_s = time.monotonic()
-            if baumer_cam is None and (now_s - last_baumer_attempt > 2.0):
+            if baumer_cam is None and (now_s - last_baumer_attempt >= baumer_retry_backoff_s):
                 last_baumer_attempt = now_s
                 cam = None
                 try:
-                    print(f"Connecting to Baumer VCXG.2-32C at 169.254.123.85 (target {baumer_target_fps:.1f} FPS)...")
+                    if baumer_retry_backoff_s <= 2.0:
+                        logger.info(
+                            f"Connecting to Baumer VCXG.2-32C at 169.254.123.85 (target {baumer_target_fps:.1f} FPS)..."
+                        )
                     cam = BaumerCamera(
                         camera_ip="169.254.123.85",
                         host_ip="169.254.128.78",
@@ -1450,16 +1524,25 @@ def video_capture_worker():
                     baumer_cam = cam
                     baumer_connected = True
                     baumer_last_error = ""
+                    baumer_retry_backoff_s = 2.0
+                    baumer_last_warn_msg = ""
                     stream_controller.mark_connected(time.monotonic())
-                    print("✓ Baumer camera online and streaming.")
+                    logger.info("✓ Baumer camera online and streaming.")
                 except Exception as e:
                     if cam is not None:
                         try:
                             cam.disconnect()
                         except Exception:
                             pass
-                    baumer_last_error = str(e)
-                    logger.warning(f"Baumer connection: {e}")
+                    err_str = str(e)
+                    baumer_last_error = err_str
+                    # Back off retry interval (2s -> 4s -> 8s -> 10s) and throttle repeated offline
+                    # warnings to once per 60s so overnight camera power-off doesn't spam the SD card.
+                    baumer_retry_backoff_s = min(10.0, baumer_retry_backoff_s * 2.0)
+                    if err_str != baumer_last_warn_msg or (now_s - baumer_last_warn_t >= 60.0):
+                        logger.warning(f"Baumer connection (retrying every {baumer_retry_backoff_s:.0f}s): {err_str}")
+                        baumer_last_warn_t = now_s
+                        baumer_last_warn_msg = err_str
                     baumer_connected = False
 
             active_cam = baumer_cam if (baumer_cam is not None and baumer_connected) else None
@@ -1499,10 +1582,7 @@ def video_capture_worker():
 
             jpeg_bytes = step_res["jpeg"]
             if jpeg_bytes is not None:
-                try:
-                    active_shift_snap = shift_logger.get_active_shift()
-                except Exception:
-                    active_shift_snap = dict(_last_committed_shift)
+                active_shift_snap, _ = _get_committed_snapshot()
 
                 if step_res["kind"] == "standby":
                     telemetry = {
@@ -1663,10 +1743,7 @@ def video_capture_worker():
 
             ret, jpeg = cv2.imencode('.jpg', stream_frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
             if ret:
-                try:
-                    active_shift_snap = shift_logger.get_active_shift()
-                except Exception:
-                    active_shift_snap = dict(_last_committed_shift)
+                active_shift_snap, _ = _get_committed_snapshot()
                 with frame_cond:
                     latest_jpeg_frame = jpeg.tobytes()
                     latest_frame_id += 1
@@ -1714,10 +1791,13 @@ def video_capture_worker():
         time.sleep(1.0)
 
 
-# Launch DB writer, video capture & DB retry worker threads (skipped in unit-test mode)
+# Launch shutdown watcher, DB writer, video capture & DB retry worker threads (skipped in unit-test mode)
 video_thread = None
 audit_retry_thread = None
+shutdown_watcher_thread = None
 if not _SKIP_RUNTIME:
+    shutdown_watcher_thread = threading.Thread(target=_shutdown_watcher_thread, name="ShutdownWatcher", daemon=True)
+    shutdown_watcher_thread.start()
     db_writer.start()
     video_thread = threading.Thread(target=video_capture_worker, daemon=True)
     video_thread.start()
@@ -2223,23 +2303,38 @@ def toggle_detection():
 def reset_tripwire():
     """Closes active shift into SQLite history and starts a fresh shift counter."""
     global tracker_state, _last_committed_shift, _last_committed_crate
-    # Drain in-flight async DB writer queue and any pending retries before rotating shift
-    db_writer.drain(timeout_s=5.0)
-    if audit_retry_queue.get_status()["pending_count"] > 0:
-        flush_pending_crate_audits()
     data = request.json or {}
     notes = str(data.get("notes", "")).strip()
-    new_shift = shift_logger.start_new_shift(notes=notes)
-    _last_committed_shift = dict(new_shift)
-    _last_committed_crate = None
-    with counting_lock:
-        counting_engine.reset_shift(0, 0, last_crate=None)
-    tracker_state["total_counted_pouches"] = 0
-    tracker_state["total_counted_crates"] = 0
-    tracker_state["current_crate_pouches"] = None
-    tracker_state["loose_pouches_in_view"] = 0
-    tracker_state["last_audit_status"] = counting_engine.last_audit_status
-    tracker_state["last_audit_class"] = counting_engine.last_audit_class
+    with shift_rotation_lock:
+        # Drain in-flight async DB writer queue and any pending retries before rotating shift
+        db_writer.drain(timeout_s=5.0)
+        if audit_retry_queue.get_status()["pending_count"] > 0:
+            flush_pending_crate_audits()
+        new_shift = shift_logger.start_new_shift(notes=notes)
+        new_shift.setdefault("low_confidence_crates", 0)
+        with _committed_state_lock:
+            _last_committed_shift = dict(new_shift)
+            _last_committed_crate = None
+        with counting_lock:
+            counting_engine.reset_shift(0, 0, last_crate=None)
+            audit_status = counting_engine.last_audit_status
+            audit_class = counting_engine.last_audit_class
+        tracker_state["total_counted_pouches"] = 0
+        tracker_state["total_counted_crates"] = 0
+        tracker_state["current_crate_pouches"] = None
+        tracker_state["loose_pouches_in_view"] = 0
+        tracker_state["last_audit_status"] = audit_status
+        tracker_state["last_audit_class"] = audit_class
+        with frame_cond:
+            latest_telemetry["active_shift"] = dict(new_shift)
+            latest_telemetry["total_counted_crates"] = 0
+            latest_telemetry["total_counted_pouches"] = 0
+            latest_telemetry["low_confidence_crates"] = 0
+            latest_telemetry["current_crate_pouches"] = None
+            latest_telemetry["loose_pouches_in_view"] = 0
+            latest_telemetry["last_audit_status"] = audit_status
+            latest_telemetry["last_audit_class"] = audit_class
+            latest_telemetry["db_health"] = get_db_health_status()
     return jsonify({
         "total_counted_pouches": 0,
         "total_counted_crates": 0,
@@ -2252,20 +2347,36 @@ def reset_tripwire():
 def reset_all_shift_data():
     """Completely clears all shift logs, crate audits, and live screen counters to start fresh."""
     global tracker_state, _last_committed_shift, _last_committed_crate
-    db_writer.drain(timeout_s=5.0)
-    audit_retry_queue.clear()
-    fresh_shift = shift_logger.reset_all_data()
-    _last_committed_shift = dict(fresh_shift)
-    _last_committed_crate = None
-    with counting_lock:
-        counting_engine.reset_shift(0, 0, last_crate=None)
-    tracker_state["total_counted_pouches"] = 0
-    tracker_state["total_counted_crates"] = 0
-    tracker_state["current_crate_pouches"] = None
-    tracker_state["loose_pouches_in_view"] = 0
-    tracker_state["current_crates_count"] = 0
-    tracker_state["last_audit_status"] = counting_engine.last_audit_status
-    tracker_state["last_audit_class"] = counting_engine.last_audit_class
+    with shift_rotation_lock:
+        db_writer.drain(timeout_s=5.0)
+        audit_retry_queue.clear()
+        fresh_shift = shift_logger.reset_all_data()
+        fresh_shift.setdefault("low_confidence_crates", 0)
+        with _committed_state_lock:
+            _last_committed_shift = dict(fresh_shift)
+            _last_committed_crate = None
+        with counting_lock:
+            counting_engine.reset_shift(0, 0, last_crate=None)
+            audit_status = counting_engine.last_audit_status
+            audit_class = counting_engine.last_audit_class
+        tracker_state["total_counted_pouches"] = 0
+        tracker_state["total_counted_crates"] = 0
+        tracker_state["current_crate_pouches"] = None
+        tracker_state["loose_pouches_in_view"] = 0
+        tracker_state["current_crates_count"] = 0
+        tracker_state["last_audit_status"] = audit_status
+        tracker_state["last_audit_class"] = audit_class
+        with frame_cond:
+            latest_telemetry["active_shift"] = dict(fresh_shift)
+            latest_telemetry["total_counted_crates"] = 0
+            latest_telemetry["total_counted_pouches"] = 0
+            latest_telemetry["low_confidence_crates"] = 0
+            latest_telemetry["current_crate_pouches"] = None
+            latest_telemetry["loose_pouches_in_view"] = 0
+            latest_telemetry["current_crates_count"] = 0
+            latest_telemetry["last_audit_status"] = audit_status
+            latest_telemetry["last_audit_class"] = audit_class
+            latest_telemetry["db_health"] = get_db_health_status()
     return jsonify({
         "total_counted_pouches": 0,
         "total_counted_crates": 0,
@@ -2279,7 +2390,7 @@ def get_shift_summary():
     return jsonify({
         "active_shift": shift_logger.get_active_shift(),
         "recent_shifts": shift_logger.get_recent_shifts(limit=12),
-        "recent_crates": shift_logger.get_crate_audits(limit=50),
+        "recent_crates": shift_logger.get_crate_audits(limit=50, newest_first=True),
         "inference_engine": inference_engine,
     })
 

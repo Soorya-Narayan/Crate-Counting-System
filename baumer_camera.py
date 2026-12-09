@@ -365,29 +365,44 @@ class BaumerCamera:
                 initial_packet_timeout=resend_grace_s,
                 frame_retention=0.4
             )
-            self.receiver.start()
+            try:
+                self.receiver.start()
 
-            self.dropped_incomplete_frames = 0
-            self.completed_frames = 0
-            now_m = time.monotonic()
-            self._stream_started_at = now_m
-            self._cam_fps_sample_t = now_m
-            self._cam_fps_sample_emitted = 0
-            self._measured_camera_fps = 0.0
+                self.dropped_incomplete_frames = 0
+                self.completed_frames = 0
+                now_m = time.monotonic()
+                self._stream_started_at = now_m
+                self._cam_fps_sample_t = now_m
+                self._cam_fps_sample_emitted = 0
+                self._measured_camera_fps = 0.0
 
-            # Stream Channel 0 config
-            self.client.write_reg(REG_HEARTBEAT_TIMEOUT, 3000)
-            self.client.write_reg(REG_SC_DEST_ADDR, ip_to_uint32(effective_host))
-            self.client.write_reg(REG_SC_HOST_PORT, self.receiver.port)
-            self.client.write_reg(REG_SC_PACKET_SIZE, self.packet_size)
-            self.client.write_reg(REG_SC_PACKET_DELAY, self.packet_delay)
+                # Stream Channel 0 config
+                self.client.write_reg(REG_HEARTBEAT_TIMEOUT, 3000)
+                self.client.write_reg(REG_SC_DEST_ADDR, ip_to_uint32(effective_host))
+                self.client.write_reg(REG_SC_HOST_PORT, self.receiver.port)
+                self.client.write_reg(REG_SC_PACKET_SIZE, self.packet_size)
+                self.client.write_reg(REG_SC_PACKET_DELAY, self.packet_delay)
 
-            # Continuous Acquisition mode
-            self.client.write_reg(REG_ACQ_MODE, 0)
-            # Acquisition Start
-            self.client.write_reg(REG_ACQ_START_STOP, 0)
-            self.is_streaming = True
-            print("✓ Continuous video acquisition active.")
+                # Continuous Acquisition mode
+                self.client.write_reg(REG_ACQ_MODE, 0)
+                # Acquisition Start
+                self.client.write_reg(REG_ACQ_START_STOP, 0)
+                self.is_streaming = True
+                print("✓ Continuous video acquisition active.")
+            except Exception:
+                # Always tear down receiver thread & UDP socket if stream init fails mid-way
+                if self.receiver is not None:
+                    try:
+                        self.receiver.stop()
+                    except Exception:
+                        pass
+                    try:
+                        self.receiver.close()
+                    except Exception:
+                        pass
+                    self.receiver = None
+                self.is_streaming = False
+                raise
 
     def get_frame(self, timeout: float = 2.0):
         """
@@ -478,25 +493,29 @@ class BaumerCamera:
         }
 
     def stop_stream(self):
-        """Stop video acquisition and release stream receiver."""
+        """Stop video acquisition and release stream receiver (even after partial start failure)."""
         with self._lock:
-            if not self.is_streaming:
-                return
+            was_streaming = self.is_streaming
             self.is_streaming = False
-            try:
-                if self.client:
-                    self.client.write_reg(REG_ACQ_START_STOP, 1)
-            except Exception:
-                pass
+            if was_streaming:
+                try:
+                    if self.client:
+                        self.client.write_reg(REG_ACQ_START_STOP, 1)
+                except Exception:
+                    pass
 
-            if self.receiver:
+            if self.receiver is not None:
                 try:
                     self.receiver.stop()
+                except Exception:
+                    pass
+                try:
                     self.receiver.close()
                 except Exception:
                     pass
                 self.receiver = None
-            print("✓ Camera stream stopped.")
+            if was_streaming:
+                print("✓ Camera stream stopped.")
 
     def disconnect(self):
         """Stop stream and release camera control."""
