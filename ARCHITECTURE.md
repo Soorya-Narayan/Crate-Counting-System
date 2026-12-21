@@ -48,6 +48,8 @@ The **Milma Kottayam Crate Counting System** is an edge-native, real-time indust
 
 ## 2. System Architecture Diagram
 
+![Module & Dataflow Architecture Diagram](docs/assets/system_architecture_diagram.jpg)
+
 ```mermaid
 flowchart TD
     subgraph Physical_Optics ["Physical & Optical Station"]

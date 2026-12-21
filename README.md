@@ -82,6 +82,8 @@ The custom milk pouch and crate detection engine was trained for **50 full epoch
 
 > 📘 **Full Architecture Specification:** See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete hardware, optical, latency budget, and neural network pipeline specifications.
 
+![System Architecture Diagram](docs/assets/system_architecture_diagram.jpg)
+
 ```mermaid
 flowchart LR
     A[Conveyor 24 CPM] --> B[Baumer GigE Camera]
