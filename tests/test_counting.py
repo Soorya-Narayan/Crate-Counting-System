@@ -567,6 +567,65 @@ class TestShiftLoggerDurability(unittest.TestCase):
             self.assertIn("Underfilled Crates (<22)", csv_txt)
             self.assertIn("Overfilled Crates (>22)", csv_txt)
 
+    def test_per_crate_majority_color_consensus(self):
+        """Shadowed/white-side-up minority pouches inside a crate snap to the crate's dominant colour."""
+        eng = CrateCountingEngine(expected_pouches=22)
+        line_y = 500.0
+
+        # Crate 1: 13 ORANGE + 3 misclassified GREEN (81.25% orange) -> all 16 unified to ORANGE
+        # Plus 1 loose GREEN pouch outside the crate -> must NOT be relabeled!
+        for step, y in enumerate([350, 410, 470, 520]):
+            c = _crate(1, 100, y - 80, 460, y + 80)
+            ps = _pouches_in_box(100, y - 80, 460, y + 80, 16, "pouch_orange")
+            for i in range(3):
+                ps[i]["obj_name"] = "pouch_green"
+            loose_green = {
+                "obj_name": "pouch_green",
+                "bbox": (700.0, 100.0, 740.0, 140.0),
+                "center": (720.0, 120.0),
+                "conf": 0.70,
+            }
+            all_ps = ps + [loose_green]
+            res = eng.process_frame([c], all_ps, line_y=line_y, now_time=float(step))
+            # Every pouch inside the crate was unified in-place for live HUD drawing
+            self.assertTrue(all(p["obj_name"] == "pouch_orange" for p in ps))
+            self.assertEqual(ps[0].get("raw_obj_name"), "pouch_green")
+            # Loose pouch outside crate stayed untouched
+            self.assertEqual(loose_green["obj_name"], "pouch_green")
+
+        self.assertEqual(len(res["crossed_events"]), 1)
+        ev = res["crossed_events"][0]
+        self.assertEqual(ev["pouch_count"], 16)
+        self.assertEqual(ev["pouch_orange"], 16)
+        self.assertEqual(ev["pouch_green"], 0)
+        self.assertEqual(ev["pouch_purple"], 0)
+
+    def test_color_consensus_preserves_genuinely_mixed_and_separate_crates(self):
+        """50/50 mixed crates stay mixed; two adjacent crates of different SKUs resolve independently."""
+        eng = CrateCountingEngine(expected_pouches=20)
+        c_mixed = _crate(10, 100, 200, 420, 360)
+        ps_mixed = _pouches_in_box(100, 200, 420, 360, 20, "pouch_orange")
+        for i in range(10):
+            ps_mixed[i]["obj_name"] = "pouch_green"
+
+        res = eng.process_frame([c_mixed], ps_mixed, line_y=500.0, now_time=1.0)
+        self.assertEqual(res["per_crate_counts"][0]["orange"], 10)
+        self.assertEqual(res["per_crate_counts"][0]["green"], 10)
+
+        # Two distinct crates in view: one mostly GREEN, one mostly PURPLE
+        c_g = _crate(11, 100, 100, 420, 240)
+        c_p = _crate(12, 100, 280, 420, 420)
+        ps_g = _pouches_in_box(100, 100, 420, 240, 12, "pouch_green")
+        ps_g[0]["obj_name"] = "pouch_orange"
+        ps_g[1]["obj_name"] = "pouch_orange"
+        ps_p = _pouches_in_box(100, 280, 420, 420, 12, "pouch_purple")
+        ps_p[0]["obj_name"] = "pouch_green"
+
+        res2 = eng.process_frame([c_g, c_p], ps_g + ps_p, line_y=500.0, now_time=2.0)
+        by_tid = {x["track_id"]: x for x in res2["per_crate_counts"]}
+        self.assertEqual((by_tid[11]["green"], by_tid[11]["orange"]), (12, 0))
+        self.assertEqual((by_tid[12]["purple"], by_tid[12]["green"]), (12, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

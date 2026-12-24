@@ -22,6 +22,9 @@ DEFAULT_PRUNE_AFTER_S = 60.0
 DEFAULT_ID_SWITCH_DEDUP_WINDOW_S = 2.0
 DEFAULT_ID_SWITCH_IOU_THRESHOLD = 0.5
 DEFAULT_RECENT_COUNTED_MAXLEN = 32
+POUCH_COLOR_CLASSES: Tuple[str, ...] = ("pouch_green", "pouch_orange", "pouch_purple")
+DEFAULT_COLOR_CONSENSUS_MIN_POUCHES = 3
+DEFAULT_COLOR_CONSENSUS_RATIO = 0.60
 
 
 def bbox_iou(
@@ -158,6 +161,69 @@ def assign_pouches_to_crates(
     return assignments, loose
 
 
+def resolve_crate_majority_color(
+    pouches_in_crate: Sequence[Dict[str, Any]],
+    min_pouches: int = DEFAULT_COLOR_CONSENSUS_MIN_POUCHES,
+    majority_ratio: float = DEFAULT_COLOR_CONSENSUS_RATIO,
+) -> Optional[str]:
+    """
+    Determine the dominant pouch SKU colour class for a single crate.
+
+    Returns the winning colour class ('pouch_green', 'pouch_orange', or 'pouch_purple')
+    only when:
+      - At least `min_pouches` coloured pouches are assigned to the crate, AND
+      - The top class accounts for >= `majority_ratio` (default 60%) of those pouches
+        (ties broken by summed detection confidence).
+
+    Returns None for genuinely mixed crates (e.g. 50/50) or crates with too few pouches.
+    """
+    counts: Dict[str, int] = {}
+    conf_sums: Dict[str, float] = {}
+    total = 0
+    for p in pouches_in_crate:
+        cls_name = p.get("obj_name")
+        if cls_name in POUCH_COLOR_CLASSES:
+            counts[cls_name] = counts.get(cls_name, 0) + 1
+            conf_sums[cls_name] = conf_sums.get(cls_name, 0.0) + float(p.get("conf", 0.0))
+            total += 1
+
+    if total < max(1, int(min_pouches)):
+        return None
+
+    winner = max(counts.keys(), key=lambda c: (counts[c], conf_sums.get(c, 0.0)))
+    if (counts[winner] / float(total)) >= float(majority_ratio):
+        return winner
+    return None
+
+
+def apply_crate_color_consensus(
+    pouches_in_crate: Sequence[Dict[str, Any]],
+    min_pouches: int = DEFAULT_COLOR_CONSENSUS_MIN_POUCHES,
+    majority_ratio: float = DEFAULT_COLOR_CONSENSUS_RATIO,
+) -> Optional[str]:
+    """
+    Snap minority misclassified pouches inside a single-SKU crate (e.g. white-side-up
+    or shadowed pouches) to the crate's dominant colour class in-place.
+
+    Preserves each relabeled pouch's original model class in `raw_obj_name`.
+    Returns the consensus class if applied, or None if no consensus was reached.
+    """
+    dominant = resolve_crate_majority_color(
+        pouches_in_crate,
+        min_pouches=min_pouches,
+        majority_ratio=majority_ratio,
+    )
+    if dominant is None:
+        return None
+
+    for p in pouches_in_crate:
+        orig = p.get("obj_name")
+        if orig in POUCH_COLOR_CLASSES and orig != dominant:
+            p.setdefault("raw_obj_name", orig)
+            p["obj_name"] = dominant
+    return dominant
+
+
 def _mode_recent_tiebreak(values: Sequence[int]) -> int:
     """Return statistical mode of `values`, breaking ties in favour of the most recent value."""
     if not values:
@@ -215,6 +281,9 @@ class CrateCountingEngine:
         id_switch_iou_threshold: float = DEFAULT_ID_SWITCH_IOU_THRESHOLD,
         recent_counted_maxlen: int = DEFAULT_RECENT_COUNTED_MAXLEN,
         incoming_side: str = "auto",
+        color_consensus_enabled: bool = True,
+        color_consensus_min_pouches: int = DEFAULT_COLOR_CONSENSUS_MIN_POUCHES,
+        color_consensus_ratio: float = DEFAULT_COLOR_CONSENSUS_RATIO,
         initial_total_crates: int = 0,
         initial_total_pouches: int = 0,
         initial_last_crate: Optional[Dict[str, Any]] = None,
@@ -229,6 +298,9 @@ class CrateCountingEngine:
         self.recent_counted_maxlen = max(4, int(recent_counted_maxlen))
         self.incoming_side = str(incoming_side).lower()  # "above", "below", or "auto"
         self._inferred_incoming_side: str = "below" if self.incoming_side == "below" else "above"
+        self.color_consensus_enabled: bool = bool(color_consensus_enabled)
+        self.color_consensus_min_pouches: int = max(1, int(color_consensus_min_pouches))
+        self.color_consensus_ratio: float = float(color_consensus_ratio)
 
         self.total_counted_crates: int = int(initial_total_crates)
         self.total_counted_pouches: int = int(initial_total_pouches)
@@ -421,6 +493,12 @@ class CrateCountingEngine:
             cx, cy = float(cx), float(cy)
 
             in_crate = assignments.get(idx, []) if detect_pouches else []
+            if detect_pouches and self.color_consensus_enabled and in_crate:
+                apply_crate_color_consensus(
+                    in_crate,
+                    min_pouches=self.color_consensus_min_pouches,
+                    majority_ratio=self.color_consensus_ratio,
+                )
             cur_total = len(in_crate)
             cur_green = sum(1 for p in in_crate if p.get("obj_name") == "pouch_green")
             cur_orange = sum(1 for p in in_crate if p.get("obj_name") == "pouch_orange")
