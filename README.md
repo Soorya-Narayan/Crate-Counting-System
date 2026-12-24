@@ -2,7 +2,26 @@
 
 An industrial vision-based AI inspection system engineered for high-speed pouch counting, variant classification, underfill anomaly detection, and real-time shift audit reconciliation at the **Milma (E.R.C.M.P.U. Ltd.), Kottayam Dairy Plant**.
 
-Developed and deployed by **Goose Industrial Solutions**.
+Developed and deployed by **Goose Industrial Solutions**, powered by **MEXai**.
+
+---
+
+## Live Plant Deployment & HMI Screenshots
+
+### Live Operator HMI — Milma Kottayam Dairy Plant
+*Real-time Baumer VCXG.2-32C GigE Vision feed running on Raspberry Pi 5 + Hailo-8L 13 TOPS NPU (`5.0 ms` exposure, `WB: LOCKED · Line 1 - Dairy LED`, Supervisor PIN locked, SQLite WAL persistence).*
+
+![Vision Live Operator HMI at Milma Kottayam](docs/assets/kottayam_live_dashboard.jpg)
+
+### Live 22-Pouch Crate Tripwire & Per-Crate Colour Consensus
+*Simultaneous multi-crate ByteTrack tracking (`85%–88%` crate confidence), laser tripwire crossing flash, and per-crate majority colour consensus eliminating shadowed/white-side-up misclassifications.*
+
+| Live 22-Pouch Conveyor Detections | Multi-Crate Conveyor Audit HMI |
+| :---: | :---: |
+| ![Live 22-Pouch Conveyor Detections](docs/assets/kottayam_live_22pouch_detections.jpg) | ![Multi-Crate Conveyor Audit HMI](docs/assets/kottayam_live_dashboard_multi_crate.jpg) |
+
+### Vision HMI Overview
+![Vision HMI Showcase](docs/assets/vision_hmi_poster.jpg)
 
 ---
 
