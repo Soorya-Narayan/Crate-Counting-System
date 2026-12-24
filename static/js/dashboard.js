@@ -86,6 +86,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const telemetryFps = document.getElementById('telemetryFps');
     const telemetryExp = document.getElementById('telemetryExp');
     const telemetryStreamStats = document.getElementById('telemetryStreamStats');
+    const expectedPouchesSelect = document.getElementById('expectedPouchesSelect');
 
     // Lens & Colour Correction Sliders (inside Options tab)
     const exposureRange = document.getElementById('exposureRange');
@@ -574,6 +575,18 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        const expectedPouches = Number(data.expected_pouches) || 22;
+        if (expectedPouchesSelect && document.activeElement !== expectedPouchesSelect) {
+            const valStr = String(expectedPouches);
+            if (![...expectedPouchesSelect.options].some(o => o.value === valStr)) {
+                const opt = document.createElement('option');
+                opt.value = valStr;
+                opt.textContent = `${expectedPouches} / crate`;
+                expectedPouchesSelect.appendChild(opt);
+            }
+            expectedPouchesSelect.value = valStr;
+        }
+
         const isPouchActive = data.detect_pouches !== false;
         if (cratePouchesCount) {
             if (!isPouchActive) {
@@ -581,7 +594,7 @@ document.addEventListener('DOMContentLoaded', () => {
             } else if (data.current_crate_pouches === null || data.current_crate_pouches === undefined) {
                 cratePouchesCount.textContent = '\u2014';
             } else {
-                cratePouchesCount.textContent = `${data.current_crate_pouches} / 20`;
+                cratePouchesCount.textContent = `${data.current_crate_pouches} / ${expectedPouches}`;
             }
             cratePouchesCount.style.opacity = isPouchActive ? '1' : '0.45';
         }
@@ -1275,6 +1288,23 @@ document.addEventListener('DOMContentLoaded', () => {
         const d = await res.json();
         if (d.wb) syncWbUI(d.wb);
         fetchStatus();
+    }
+
+    if (expectedPouchesSelect) {
+        expectedPouchesSelect.addEventListener('change', async () => {
+            const val = parseInt(expectedPouchesSelect.value, 10);
+            if (!Number.isFinite(val)) return;
+            const res = await protectedFetch('/api/set_expected_pouches', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ expected_pouches: val })
+            });
+            if (!res.ok) {
+                fetchStatus();
+                return;
+            }
+            fetchStatus();
+        });
     }
 
     if (btnPresetDairy) btnPresetDairy.addEventListener('click', () => applyColorPreset('dairy'));

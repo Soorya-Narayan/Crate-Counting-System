@@ -266,6 +266,17 @@
                             <button id="btnToggleCrates" class="btn btn-compact btn-detection btn-crate active" data-protected="true"><span>Crates: ON</span></button>
                             <button id="btnToggleRoi" class="btn btn-compact btn-secondary active" data-protected="true"><span>ROI: ON</span></button>
                             <button id="btnRotateOptions" class="btn btn-compact btn-secondary active" data-protected="true" title="Rotate Camera View (0 / 90 / 180 / 270 deg)"><span>Rotate: 180&deg;</span></button>
+                            <span class="preset-label font-mono" style="margin-left:2px;">TARGET</span>
+                            <select id="expectedPouchesSelect" class="wb-select font-mono" data-protected="true" title="Expected pouches per full crate" style="width:auto;min-width:98px;">
+                                <option value="12">12 / crate</option>
+                                <option value="16">16 / crate</option>
+                                <option value="18">18 / crate</option>
+                                <option value="20">20 / crate</option>
+                                <option value="22" selected>22 / crate</option>
+                                <option value="24">24 / crate</option>
+                                <option value="25">25 / crate</option>
+                                <option value="30">30 / crate</option>
+                            </select>
                             <button id="btnSnapshot" class="btn btn-compact btn-secondary"><span>Capture Frame</span></button>
                             <button id="btnResetLens" class="btn btn-compact btn-secondary" data-protected="true" title="Reset exposure & tone sliders (preserves saved WB profiles)"><span>Reset Defaults</span></button>
                         </div>

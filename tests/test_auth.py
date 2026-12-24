@@ -332,6 +332,7 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             ("POST", "/api/set_exposure", {"exposure_ms": 30}),
             ("POST", "/api/set_rotation", {"rotation": 180}),
             ("POST", "/api/set_confidence", {"confidence": 0.38}),
+            ("POST", "/api/set_expected_pouches", {"expected_pouches": 22}),
             ("POST", "/api/set_lens", {"brightness": 5}),
             ("POST", "/api/wb/mode", {"mode": "LOCKED"}),
             ("POST", "/api/wb/calibrate", {"roi": [0.1, 0.1, 0.2, 0.2]}),
@@ -347,7 +348,7 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             ("POST", "/api/shift/new", {}),
             ("POST", "/api/shift/reset_all", {}),
         ]
-        self.assertEqual(len(protected_routes), 18)
+        self.assertEqual(len(protected_routes), 19)
 
         # 1. Before PIN is configured: every protected route returns 403 PIN_NOT_CONFIGURED
         for method, path, body in protected_routes:
@@ -444,6 +445,29 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
         self.assertEqual(status_after["total_counted_crates"], 1)
         self.assertEqual(status_after["total_counted_pouches"], 20)
         self.assertEqual(status_after["total_counted_crates"], sl.get_active_shift()["total_crates"])
+
+    def test_set_expected_pouches_persists_and_validates(self):
+        self.app_mod.auth_manager.set_pin("246810")
+        r_unlock = self.client.post("/api/auth/unlock", json={"pin": "246810"}, headers=CSRF_HEADERS)
+        self.assertEqual(r_unlock.status_code, 200)
+
+        # Invalid values rejected with 400
+        self.assertEqual(
+            self.client.post("/api/set_expected_pouches", json={"expected_pouches": 0}, headers=CSRF_HEADERS).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/api/set_expected_pouches", json={"expected_pouches": 99}, headers=CSRF_HEADERS).status_code,
+            400,
+        )
+
+        # Valid update -> updates engine, status, and persists in camera_config.json
+        r_ok = self.client.post("/api/set_expected_pouches", json={"expected_pouches": 22}, headers=CSRF_HEADERS)
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.get_json()["expected_pouches"], 22)
+        self.assertEqual(self.app_mod.counting_engine.expected_pouches, 22)
+        self.assertEqual(self.client.get("/api/status").get_json()["expected_pouches"], 22)
+        self.assertEqual(self.app_mod._load_expected_pouches(), 22)
 
 
 if __name__ == "__main__":

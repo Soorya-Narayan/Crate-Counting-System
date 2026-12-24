@@ -14,7 +14,7 @@ import math
 from collections import Counter, OrderedDict, deque
 from typing import Any, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
-DEFAULT_EXPECTED_POUCHES = 20
+DEFAULT_EXPECTED_POUCHES = 22
 DEFAULT_MARGIN_RATIO = 0.02
 DEFAULT_HISTORY_MAXLEN = 15
 DEFAULT_MIN_CONFIDENT_FRAMES = 3

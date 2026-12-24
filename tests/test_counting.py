@@ -535,6 +535,38 @@ class TestShiftLoggerDurability(unittest.TestCase):
             self.assertEqual(sh["total_crates"], 2)
             self.assertEqual(sh["total_pouches"], 37)
 
+    def test_22_pouches_per_crate_default_and_csv_headers(self):
+        """Default expected_pouches is 22; 22/22 passes, 21/22 underfills, 23/22 overfills."""
+        self.assertEqual(classify_crate_fill(21), "UNDERFILLED")
+        self.assertEqual(classify_crate_fill(22), "FILLED")
+        self.assertEqual(classify_crate_fill(23), "OVERFILLED")
+
+        eng = CrateCountingEngine()
+        self.assertEqual(eng.expected_pouches, 22)
+        line_y = 500.0
+        for step, y in enumerate([350, 410, 470, 520]):
+            c = _crate(1, 100, y - 80, 460, y + 80)
+            ps = _pouches_in_box(100, y - 80, 460, y + 80, 22, "pouch_orange")
+            res = eng.process_frame([c], ps, line_y=line_y, now_time=float(step))
+
+        self.assertEqual(len(res["crossed_events"]), 1)
+        self.assertEqual(res["crossed_events"][0]["expected_pouches"], 22)
+        self.assertEqual(res["crossed_events"][0]["fill_status"], "FILLED")
+        self.assertIn("PASSED 22/22", res["last_audit_status"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sl = ShiftLogger(db_path=os.path.join(tmpdir, "shifts.db"))
+            sl.record_crate_audit(
+                crate_type="crate",
+                pouch_count=22,
+                pouch_orange=22,
+                expected_pouches=22,
+            )
+            csv_txt = sl.export_shift_csv()
+            self.assertIn("Filled Crates (22/22)", csv_txt)
+            self.assertIn("Underfilled Crates (<22)", csv_txt)
+            self.assertIn("Overfilled Crates (>22)", csv_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

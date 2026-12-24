@@ -338,9 +338,21 @@ def _load_camera_fps() -> float:
     return 15.0
 
 
+def _load_expected_pouches() -> int:
+    default_exp = int(os.environ.get("EXPECTED_POUCHES_PER_CRATE", "22"))
+    cfg = _read_camera_config()
+    if "expected_pouches" in cfg:
+        try:
+            return max(1, min(50, int(cfg["expected_pouches"])))
+        except Exception:
+            pass
+    return max(1, min(50, default_exp))
+
+
 lens_settings = _load_lens_settings()
 baumer_exposure_ms = _load_exposure_ms()
 baumer_target_fps = _load_camera_fps()
+expected_pouches_per_crate = _load_expected_pouches()
 
 # Conveyor ROI & ByteTrack Tripwire State
 roi_settings = {
@@ -374,6 +386,7 @@ def _get_committed_snapshot() -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]
 
 
 counting_engine = CrateCountingEngine(
+    expected_pouches=expected_pouches_per_crate,
     initial_total_crates=int(_restored_shift.get("total_crates", 0)),
     initial_total_pouches=int(_restored_shift.get("total_pouches", 0)),
     initial_last_crate=_restored_last_crate,
@@ -1177,7 +1190,7 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     elif approaching_pouches is None:
         pouch_status_str = f"IN CRATE: --  |  LOOSE: {loose_pouches_in_view}"
     else:
-        pouch_status_str = f"IN CRATE: {approaching_pouches}/20  |  LOOSE: {loose_pouches_in_view}"
+        pouch_status_str = f"IN CRATE: {approaching_pouches}/{expected_pouches_per_crate}  |  LOOSE: {loose_pouches_in_view}"
     crate_status_str = f"CRATES: {crates_in_view}" if detect_crates else "CRATES: OFF"
     tally_str = f"{crate_status_str}   |   {pouch_status_str}"
     (tw, _), _ = cv2.getTextSize(tally_str, hud_font, hud_scale * 0.85, 1)
@@ -1872,6 +1885,7 @@ def get_status():
     payload["db_health"] = get_db_health_status()
     payload["camera_stream"] = get_camera_stream_telemetry()
     payload["remote_access"] = remote_access_monitor.get_status()
+    payload["expected_pouches"] = expected_pouches_per_crate
     return jsonify(payload)
 
 
@@ -1936,6 +1950,29 @@ def set_confidence():
     conf = float(data.get("confidence", 0.20))
     confidence_cutoff = max(0.05, min(0.95, conf))
     return jsonify({"confidence_cutoff": confidence_cutoff})
+
+
+@app.route('/api/set_expected_pouches', methods=['POST'])
+@require_supervisor
+def set_expected_pouches():
+    """Sets and persists expected pouches per full crate (1..50)."""
+    global expected_pouches_per_crate
+    data = request.json or {}
+    if "expected_pouches" not in data:
+        return jsonify({"error": "expected_pouches is required"}), 400
+    try:
+        val = int(data["expected_pouches"])
+    except (TypeError, ValueError):
+        return jsonify({"error": "expected_pouches must be an integer"}), 400
+    if val < 1 or val > 50:
+        return jsonify({"error": "expected_pouches must be between 1 and 50"}), 400
+
+    with counting_lock:
+        expected_pouches_per_crate = val
+        counting_engine.expected_pouches = val
+    _write_camera_config({"expected_pouches": expected_pouches_per_crate})
+    logger.info(f"Expected pouches per crate updated to {expected_pouches_per_crate}")
+    return jsonify({"expected_pouches": expected_pouches_per_crate})
 
 
 @app.route('/api/set_lens', methods=['POST'])
@@ -2402,7 +2439,11 @@ def export_shift_csv():
     shift_id_raw = request.args.get("shift_id")
     shift_id = int(shift_id_raw) if (shift_id_raw and shift_id_raw.isdigit()) else None
 
-    csv_data = shift_logger.export_shift_csv(shift_id=shift_id, scope=scope)
+    csv_data = shift_logger.export_shift_csv(
+        shift_id=shift_id,
+        scope=scope,
+        expected_pouches=expected_pouches_per_crate,
+    )
     ts = time.strftime("%Y%m%d_%H%M%S")
     fname = f"milma_all_shifts_{ts}.csv" if scope == "all" else f"milma_crate_audit_{ts}.csv"
     res = Response(csv_data, mimetype='text/csv; charset=utf-8')
@@ -2422,6 +2463,7 @@ def export_shift_pdf():
         goose_logo_path=os.path.join(app.root_path, "static", "img", "goose_brand_logo.png"),
         mexai_logo_path=os.path.join(app.root_path, "static", "img", "mexai_logo.png"),
         client_logo_path=os.path.join(app.root_path, "static", "img", "milma_client_logo.png"),
+        expected_pouches=expected_pouches_per_crate,
     )
     ts = time.strftime("%Y%m%d_%H%M%S")
     fname = f"vision_crate_audit_{ts}.pdf"

@@ -25,7 +25,7 @@ from counting import classify_crate_fill
 
 logger = logging.getLogger("ShiftLogger")
 
-EXPECTED_POUCHES_DEFAULT = int(os.environ.get("EXPECTED_POUCHES_PER_CRATE", "20"))
+EXPECTED_POUCHES_DEFAULT = int(os.environ.get("EXPECTED_POUCHES_PER_CRATE", "22"))
 
 
 class ShiftLogger:
@@ -118,7 +118,7 @@ class ShiftLogger:
                     timestamp TEXT NOT NULL,
                     crate_type TEXT NOT NULL,
                     pouch_count INTEGER NOT NULL DEFAULT 0,
-                    expected_pouches INTEGER NOT NULL DEFAULT 20,
+                    expected_pouches INTEGER NOT NULL DEFAULT 22,
                     fill_status TEXT NOT NULL,
                     pouch_green INTEGER NOT NULL DEFAULT 0,
                     pouch_orange INTEGER NOT NULL DEFAULT 0,
@@ -419,7 +419,12 @@ class ShiftLogger:
             "crate_pouches_sum": total_p,
         }
 
-    def export_shift_csv(self, shift_id: Optional[int] = None, scope: str = "single") -> str:
+    def export_shift_csv(
+        self,
+        shift_id: Optional[int] = None,
+        scope: str = "single",
+        expected_pouches: Optional[int] = None,
+    ) -> str:
         """
         Generate crate-classified Excel-ready CSV report:
         - scope='single': Branded header + Shift KPI summary + Crate-by-Crate table (CRATE-0001, ...)
@@ -442,9 +447,9 @@ class ShiftLogger:
                     "Started At",
                     "Ended At",
                     "Total Crates",
-                    "Filled (20/20)",
-                    "Underfilled (<20)",
-                    "Overfilled (>20)",
+                    "Filled Crates",
+                    "Underfilled Crates",
+                    "Overfilled Crates",
                     "Empty Crates",
                     "Total Pouches",
                     "Green Pouches",
@@ -494,6 +499,11 @@ class ShiftLogger:
                 ).fetchall()
             ]
             cs = self._compute_crate_summary(crates)
+            exp_target = int(
+                expected_pouches
+                if expected_pouches is not None
+                else (crates[-1]["expected_pouches"] if crates else EXPECTED_POUCHES_DEFAULT)
+            )
 
             writer.writerow(["VISION - CRATE-WISE PRODUCTION & QUALITY AUDIT REPORT"])
             writer.writerow(["Developed By", "Goose Industrial Solutions Pvt Ltd"])
@@ -506,10 +516,10 @@ class ShiftLogger:
             writer.writerow([])
             writer.writerow(["SHIFT SUMMARY", "COUNT"])
             writer.writerow(["Total Crates Audited", cs["total_crates"]])
-            writer.writerow(["Filled Crates (20/20)", cs["filled"]])
-            writer.writerow(["Underfilled Crates (<20)", cs["underfilled"]])
-            writer.writerow(["Overfilled Crates (>20)", cs["overfilled"]])
-            writer.writerow(["Empty Crates (0/20)", cs["empty"]])
+            writer.writerow([f"Filled Crates ({exp_target}/{exp_target})", cs["filled"]])
+            writer.writerow([f"Underfilled Crates (<{exp_target})", cs["underfilled"]])
+            writer.writerow([f"Overfilled Crates (>{exp_target})", cs["overfilled"]])
+            writer.writerow([f"Empty Crates (0/{exp_target})", cs["empty"]])
             writer.writerow(["Low Confidence Crates (<3 frames)", cs["low_confidence"]])
             writer.writerow(["Total Pouches Across Crates", cs["crate_pouches_sum"]])
             writer.writerow(["Tripwire Pouches Total", shift["total_pouches"]])
@@ -530,7 +540,7 @@ class ShiftLogger:
             ])
 
             if not crates:
-                writer.writerow(["--", "--", "--", 0, EXPECTED_POUCHES_DEFAULT, "NO CRATES CROSSED YET", 0, 0, 0, 0, "NO", "No crates audited in this shift yet"])
+                writer.writerow(["--", "--", "--", 0, exp_target, "NO CRATES CROSSED YET", 0, 0, 0, 0, "NO", "No crates audited in this shift yet"])
             else:
                 for c in crates:
                     is_lc = int(c.get("low_confidence", 0) or 0) == 1
@@ -559,6 +569,7 @@ class ShiftLogger:
         goose_logo_path: str = "static/img/goose_brand_logo.png",
         mexai_logo_path: str = "static/img/mexai_logo.png",
         client_logo_path: str = "static/img/milma_client_logo.png",
+        expected_pouches: Optional[int] = None,
     ) -> bytes:
         """
         Generate an executive industrial PDF report classified per crate
@@ -749,7 +760,19 @@ class ShiftLogger:
         story.append(Spacer(1, 4 * mm))
 
         # 3. KPI Summary Strip
-        kpi_hdr = ["TOTAL CRATES", "FILLED (20/20)", "UNDERFILLED (<20)", "OVERFILLED (>20)", "EMPTY CRATES", "TOTAL POUCHES"]
+        exp_target = int(
+            expected_pouches
+            if expected_pouches is not None
+            else (crates[-1]["expected_pouches"] if crates else EXPECTED_POUCHES_DEFAULT)
+        )
+        kpi_hdr = [
+            "TOTAL CRATES",
+            f"FILLED ({exp_target}/{exp_target})",
+            f"UNDERFILLED (<{exp_target})",
+            f"OVERFILLED (>{exp_target})",
+            "EMPTY CRATES",
+            "TOTAL POUCHES",
+        ]
         kpi_vals = [
             str(cs["total_crates"]),
             str(cs["filled"]),
@@ -814,7 +837,7 @@ class ShiftLogger:
         ]
 
         if not crates:
-            table_data.append(["--", "--", "0/20", "PENDING", "0", "0", "0", "No crates have crossed the tripwire in this shift yet."])
+            table_data.append(["--", "--", f"0/{exp_target}", "PENDING", "0", "0", "0", "No crates have crossed the tripwire in this shift yet."])
         else:
             for idx, c in enumerate(crates, start=1):
                 st = c["fill_status"]
