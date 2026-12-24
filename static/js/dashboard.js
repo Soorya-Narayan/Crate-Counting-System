@@ -1316,7 +1316,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btnResetLens.addEventListener('click', async () => {
             // Amendment 5: Reset exposure & tone sliders only — NEVER delete saved WB profiles!
             if (exposureRange && exposureVal) { exposureRange.value = 5; exposureVal.textContent = '5'; }
-            if (confRange && confVal) { confRange.value = 38; confVal.textContent = '38'; }
+            if (confRange && confVal) { confRange.value = 25; confVal.textContent = '25'; }
 
             const r1 = await protectedFetch('/api/set_exposure', {
                 method: 'POST',
@@ -1339,7 +1339,7 @@ document.addEventListener('DOMContentLoaded', () => {
             await protectedFetch('/api/set_confidence', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ confidence: 0.38 })
+                body: JSON.stringify({ confidence: 0.25 })
             });
             fetchStatus();
         });

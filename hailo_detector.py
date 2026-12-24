@@ -148,9 +148,9 @@ class HailoYOLODetector:
 
             args = SimpleNamespace(
                 tracker_type="bytetrack",
-                track_high_thresh=0.35,
+                track_high_thresh=0.25,
                 track_low_thresh=0.10,
-                new_track_thresh=0.38,
+                new_track_thresh=0.25,
                 track_buffer=30,
                 match_thresh=0.80,
                 fuse_score=True,

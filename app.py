@@ -198,7 +198,7 @@ signal.signal(signal.SIGTERM, _graceful_shutdown)
 signal.signal(signal.SIGINT, _graceful_shutdown)
 
 # Detection cutoff (tuned for zero duplicate count on shingled pouches)
-confidence_cutoff = 0.38
+confidence_cutoff = 0.25
 
 # Hardware Camera & Lens ISP Settings
 baumer_cam: Optional[BaumerCamera] = None
@@ -349,10 +349,21 @@ def _load_expected_pouches() -> int:
     return max(1, min(50, default_exp))
 
 
+def _load_confidence_cutoff() -> float:
+    cfg = _read_camera_config()
+    if "confidence_cutoff" in cfg:
+        try:
+            return max(0.05, min(0.95, float(cfg["confidence_cutoff"])))
+        except Exception:
+            pass
+    return 0.25
+
+
 lens_settings = _load_lens_settings()
 baumer_exposure_ms = _load_exposure_ms()
 baumer_target_fps = _load_camera_fps()
 expected_pouches_per_crate = _load_expected_pouches()
+confidence_cutoff = _load_confidence_cutoff()
 
 # Conveyor ROI & ByteTrack Tripwire State
 roi_settings = {
@@ -364,7 +375,7 @@ roi_settings = {
 }
 tripwire_settings = {
     "enabled": True,
-    "y_norm": 0.52
+    "y_norm": 0.34
 }
 # Detection and Counting Engine Filters
 detection_filters = {
@@ -908,14 +919,14 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     detect_pouches = detection_filters.get("detect_pouches", True)
     detect_crates = detection_filters.get("detect_crates", True)
 
-    # Run ByteTrack tracking with calibrated NMS IoU threshold (0.45)
+    # Run ByteTrack tracking with calibrated NMS IoU threshold (0.55 for tight 22-pouch crates)
     results = yolo_model.track(
         frame,
         tracker="bytetrack.yaml",
         persist=True,
         imgsz=640,
         conf=confidence_cutoff,
-        iou=0.45,
+        iou=0.55,
         verbose=False
     )[0]
 
@@ -984,7 +995,7 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                 if ix2 > ix1 and iy2 > iy1:
                     inter = (ix2 - ix1) * (iy2 - iy1)
                     ios = inter / min(c_area, k_area)
-                    if ios > 0.50:
+                    if ios > 0.68:
                         is_dup = True
                         break
         if not is_dup:
@@ -996,7 +1007,7 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
 
     # Pure Per-Crate Counting Engine (2% exclusive assignment, bounded mode history,
     # last-seen 60s pruning, low-confidence flag, approaching-crate & loose-pouch metrics)
-    line_y = int(tripwire_settings.get("y_norm", 0.52) * h)
+    line_y = int(tripwire_settings.get("y_norm", 0.34) * h)
     now_time = time.monotonic()
 
     # Serialize crossing enqueue against /api/shift/new and /api/shift/reset_all so no
@@ -1886,6 +1897,7 @@ def get_status():
     payload["camera_stream"] = get_camera_stream_telemetry()
     payload["remote_access"] = remote_access_monitor.get_status()
     payload["expected_pouches"] = expected_pouches_per_crate
+    payload["confidence_cutoff"] = confidence_cutoff
     return jsonify(payload)
 
 
@@ -1944,11 +1956,12 @@ def set_rotation():
 @app.route('/api/set_confidence', methods=['POST'])
 @require_supervisor
 def set_confidence():
-    """Sets YOLO detection confidence cutoff."""
+    """Sets and persists YOLO detection confidence cutoff."""
     global confidence_cutoff
     data = request.json or {}
-    conf = float(data.get("confidence", 0.20))
+    conf = float(data.get("confidence", 0.25))
     confidence_cutoff = max(0.05, min(0.95, conf))
+    _write_camera_config({"confidence_cutoff": confidence_cutoff})
     return jsonify({"confidence_cutoff": confidence_cutoff})
 
 
