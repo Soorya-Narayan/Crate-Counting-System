@@ -204,7 +204,7 @@ confidence_cutoff = 0.38
 baumer_cam: Optional[BaumerCamera] = None
 baumer_connected = False
 camera_source = os.environ.get("CAMERA_SOURCE", "simulated")  # 'simulated', 'webcam', or 'baumer'
-baumer_exposure_ms = 30.0
+baumer_exposure_ms = 5.0
 
 # Persistent Camera Orientation (0, 90, 180, 270 deg) — defaults to 180° for inverted overhead mount
 CAMERA_CONFIG_PATH = os.environ.get("CAMERA_CONFIG_PATH", "data/camera_config.json")
@@ -293,11 +293,11 @@ logger.info(f"Camera orientation initialized to {camera_rotation}°")
 
 # Live Lens ISP & Colour Correction Settings (persisted across reboots in camera_config.json)
 DEFAULT_LENS_SETTINGS: Dict[str, Any] = {
-    "brightness": 5,        # -50 to +50
-    "contrast": 1.18,       # 0.50 to 2.00
-    "saturation": 1.35,     # 0.00 to 2.50
-    "gamma": 0.85,          # 0.40 to 2.00
-    "auto_wb": True,        # Auto white balance (Gray World)
+    "brightness": 3,        # -50 to +50 (Kottayam plant calibrated)
+    "contrast": 1.00,       # 0.50 to 2.00
+    "saturation": 1.15,     # 0.00 to 2.50
+    "gamma": 1.17,          # 0.40 to 2.00 (lifts crate shadows without clipping pouches)
+    "auto_wb": False,       # Production uses LOCKED WB profile
     "red_gain": 1.00,       # 0.50 to 2.00
     "green_gain": 1.00,     # 0.50 to 2.00
     "blue_gain": 1.00,      # 0.50 to 2.00
@@ -325,7 +325,7 @@ def _load_exposure_ms() -> float:
             return max(1.0, min(100.0, float(cfg["exposure_ms"])))
         except Exception:
             pass
-    return 30.0
+    return 5.0
 
 
 def _load_camera_fps() -> float:
@@ -783,10 +783,10 @@ def enhance_lens_frame(frame: np.ndarray, is_linear_input: bool = True) -> np.nd
         r_gain=r_g,
         g_gain=g_g,
         b_gain=b_g,
-        gamma=float(lens_settings.get("gamma", 0.85)),
-        contrast=float(lens_settings.get("contrast", 1.18)),
-        brightness=float(lens_settings.get("brightness", 5.0)),
-        saturation=float(lens_settings.get("saturation", 1.35)),
+        gamma=float(lens_settings.get("gamma", 1.17)),
+        contrast=float(lens_settings.get("contrast", 1.00)),
+        brightness=float(lens_settings.get("brightness", 3.0)),
+        saturation=float(lens_settings.get("saturation", 1.15)),
         hue_shift=float(lens_settings.get("hue_shift", 0.0)),
         is_linear_input=is_linear_input,
         legacy_pipeline=legacy,
@@ -1894,7 +1894,7 @@ def set_exposure():
     """Adjusts exposure time of the Baumer GigE camera in milliseconds."""
     global baumer_exposure_ms
     data = request.json or {}
-    exp = float(data.get("exposure_ms", 30.0))
+    exp = float(data.get("exposure_ms", 5.0))
     baumer_exposure_ms = max(1.0, min(100.0, exp))
 
     if baumer_cam is not None and baumer_connected:

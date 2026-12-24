@@ -530,7 +530,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // 1. Options Tab Diagnostics (FPS, Exposure & Camera Stream Health)
         if (telemetryFps) telemetryFps.textContent = `${(data.fps || 0.0).toFixed(1)} FPS`;
-        if (telemetryExp) telemetryExp.textContent = `Exp: ${(data.exposure_ms || 30.0).toFixed(1)} ms`;
+        if (telemetryExp) telemetryExp.textContent = `Exp: ${(data.exposure_ms || 5.0).toFixed(1)} ms`;
         if (telemetryStreamStats && data.camera_stream) {
             const cs = data.camera_stream;
             const streamFps = (cs.measured_fps && cs.measured_fps > 0)
@@ -1285,20 +1285,20 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnResetLens) {
         btnResetLens.addEventListener('click', async () => {
             // Amendment 5: Reset exposure & tone sliders only — NEVER delete saved WB profiles!
-            if (exposureRange && exposureVal) { exposureRange.value = 30; exposureVal.textContent = '30'; }
+            if (exposureRange && exposureVal) { exposureRange.value = 5; exposureVal.textContent = '5'; }
             if (confRange && confVal) { confRange.value = 38; confVal.textContent = '38'; }
 
             const r1 = await protectedFetch('/api/set_exposure', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ exposure_ms: 30.0 })
+                body: JSON.stringify({ exposure_ms: 5.0 })
             });
             if (!r1.ok) return;
             await updateLensSettings({
-                brightness: 5,
-                contrast: 1.18,
-                gamma: 0.85,
-                saturation: 1.35,
+                brightness: 3,
+                contrast: 1.00,
+                gamma: 1.17,
+                saturation: 1.15,
                 hue_shift: 0,
                 temperature: 0,
                 tint: 0,
