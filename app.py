@@ -375,7 +375,7 @@ roi_settings = {
 }
 tripwire_settings = {
     "enabled": True,
-    "y_norm": 0.34
+    "y_norm": 0.48
 }
 # Detection and Counting Engine Filters
 detection_filters = {
@@ -1007,7 +1007,7 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
 
     # Pure Per-Crate Counting Engine (2% exclusive assignment, bounded mode history,
     # last-seen 60s pruning, low-confidence flag, approaching-crate & loose-pouch metrics)
-    line_y = int(tripwire_settings.get("y_norm", 0.34) * h)
+    line_y = int(tripwire_settings.get("y_norm", 0.48) * h)
     now_time = time.monotonic()
 
     # Serialize crossing enqueue against /api/shift/new and /api/shift/reset_all so no
