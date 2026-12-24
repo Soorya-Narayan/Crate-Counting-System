@@ -563,6 +563,8 @@ class ShiftLogger:
 
         return buf.getvalue()
 
+    PDF_MAX_DETAIL_ROWS = 500
+
     def export_shift_pdf(
         self,
         shift_id: Optional[int] = None,
@@ -570,6 +572,7 @@ class ShiftLogger:
         mexai_logo_path: str = "static/img/mexai_logo.png",
         client_logo_path: str = "static/img/milma_client_logo.png",
         expected_pouches: Optional[int] = None,
+        max_detail_rows: int = PDF_MAX_DETAIL_ROWS,
     ) -> bytes:
         """
         Generate an executive industrial PDF report classified per crate
@@ -804,8 +807,28 @@ class ShiftLogger:
         story.append(kpi_tbl)
         story.append(Spacer(1, 5 * mm))
 
-        # 4. Crate-by-Crate Audit Classification Table
+        # 4. Crate-by-Crate Audit Classification Table (bounded for instant rendering on large shifts)
         story.append(Paragraph("CRATE-BY-CRATE AUDIT CLASSIFICATION", sec_style))
+        cap = max(1, int(max_detail_rows))
+        if len(crates) > cap:
+            display_crates = crates[-cap:]
+            trunc_note_style = ParagraphStyle(
+                "TruncNote",
+                parent=styles["Normal"],
+                fontSize=7.5,
+                leading=10,
+                textColor=C_TEXT_MUTED,
+                spaceAfter=4,
+            )
+            story.append(
+                Paragraph(
+                    f"Showing latest {cap:,} of {len(crates):,} crates "
+                    f"(KPI totals above cover the full shift; use Export CSV for the complete log).",
+                    trunc_note_style,
+                )
+            )
+        else:
+            display_crates = crates
 
         table_data = [[
             "Crate ID",
@@ -836,10 +859,10 @@ class ShiftLogger:
             ("RIGHTPADDING", (0, 0), (-1, -1), 5),
         ]
 
-        if not crates:
+        if not display_crates:
             table_data.append(["--", "--", f"0/{exp_target}", "PENDING", "0", "0", "0", "No crates have crossed the tripwire in this shift yet."])
         else:
-            for idx, c in enumerate(crates, start=1):
+            for idx, c in enumerate(display_crates, start=1):
                 st = c["fill_status"]
                 is_lc = int(c.get("low_confidence", 0) or 0) == 1
                 ts_short = (c["timestamp"] or "").replace("T", " ")

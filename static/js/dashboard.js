@@ -719,6 +719,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 blueGainRange.value = lens.blue_gain;
                 blueGainVal.textContent = Number(lens.blue_gain).toFixed(2);
             }
+            if (confRange && confVal && data.confidence_cutoff !== undefined) {
+                const confPct = Math.round(Number(data.confidence_cutoff) * 100);
+                confRange.value = confPct;
+                confVal.textContent = String(confPct);
+            }
         }
 
         // 6b. Sync White Balance Mode Badge, Effective Gains, Disabled Sliders & Drift Alert
@@ -861,9 +866,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (confRange && confVal) {
         confRange.addEventListener('input', (e) => {
+            isInteracting = true;
             confVal.textContent = e.target.value;
         });
         confRange.addEventListener('change', async (e) => {
+            isInteracting = false;
             await protectedFetch('/api/set_confidence', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

@@ -289,6 +289,42 @@ class TestPreShipmentFixes(unittest.TestCase):
         self.assertIn("5353", ts_sh)
         self.assertIn("who -m", ts_sh)
 
+    def test_export_shift_pdf_caps_detail_rows_on_large_shift(self):
+        """Large shifts (e.g. >500 crates) must cap the PDF table rows cleanly while keeping full CSV."""
+        with tempfile.TemporaryDirectory() as tmp:
+            sl = ShiftLogger(db_path=os.path.join(tmp, "shifts.db"))
+            # Insert 80 crates quickly using a single batch transaction
+            with sl._db() as conn:
+                sid = sl.active_shift_id
+                rows = [
+                    (sid, i, f"CRATE-{i:04d}", "2026-12-24T13:00:00", "crate", 22, 22, "FILLED", 0, 22, 0, i, 88.0, 0)
+                    for i in range(1, 81)
+                ]
+                conn.executemany(
+                    """
+                    INSERT INTO crate_audits (
+                        shift_id, crate_seq, crate_code, timestamp, crate_type,
+                        pouch_count, expected_pouches, fill_status,
+                        pouch_green, pouch_orange, pouch_purple,
+                        track_id, confidence, low_confidence
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+                conn.execute("UPDATE shifts SET total_crates = 80, total_pouches = 1760, pouch_orange = 1760 WHERE id = ?", (sid,))
+                conn.commit()
+
+            pdf_capped = sl.export_shift_pdf(max_detail_rows=20, expected_pouches=22)
+            pdf_full = sl.export_shift_pdf(max_detail_rows=500, expected_pouches=22)
+            self.assertTrue(pdf_capped.startswith(b"%PDF-"))
+            self.assertTrue(pdf_full.startswith(b"%PDF-"))
+            # Capped PDF must be strictly smaller than the full 80-row PDF
+            self.assertLess(len(pdf_capped), len(pdf_full))
+            # CSV still contains all 80 crate rows
+            csv_txt = sl.export_shift_csv(expected_pouches=22)
+            self.assertIn("CRATE-0001", csv_txt)
+            self.assertIn("CRATE-0080", csv_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
