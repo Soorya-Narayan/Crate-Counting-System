@@ -864,7 +864,8 @@ class DailyEmailReporter:
                 if self._is_job_in_future(j, ref_dt):
                     future_pending.append(str(j.get("report_date") or j.get("end_ts") or ""))
                     continue
-                if cur_ts >= float(j.get("next_attempt_at", 0.0)):
+                next_at = float(j.get("next_attempt_at", 0.0))
+                if cur_ts >= next_at or (next_at - cur_ts) > self.max_retry_interval_s:
                     due_jobs.append(dict(j))
             if future_pending and not self._warned_future_dates:
                 logger.warning(

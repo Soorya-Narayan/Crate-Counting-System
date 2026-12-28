@@ -753,6 +753,44 @@ class TestEmailReporter(unittest.TestCase):
         for expected_d in ("2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28"):
             self.assertTrue(any(expected_d in s for s in subjects))
 
+    def test_failed_send_while_clock_5_days_ahead_retries_immediately_when_clock_returns(self):
+        """If next_attempt_at is > max_retry_interval_s ahead of current time, treat job as due now."""
+        self._write_valid_config()
+        should_fail = {"flag": True}
+        sent = []
+
+        def flaky_sender(msg, cfg):
+            if should_fail["flag"]:
+                raise ConnectionError("SMTP down during clock jump")
+            sent.append(msg)
+
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            retry_interval_s=300.0,
+            max_retry_interval_s=3600.0,
+            smtp_sender=flaky_sender,
+        )
+        reporter.enqueue_daily_report(boundary_dt=datetime(2026, 12, 28, 5, 0, 0))  # 2026-12-27
+
+        # Send fails while clock is 5 days ahead (2027-01-02 05:05) -> next_attempt_at is ~5 days in the future
+        res_fail = reporter.process_pending(now_dt=datetime(2027, 1, 2, 5, 5, 0))
+        self.assertEqual(res_fail["sent"], 0)
+        self.assertEqual(res_fail["remaining"], 1)
+        self.assertGreater(
+            reporter._state["pending"][0]["next_attempt_at"] - datetime(2026, 12, 28, 5, 6, 0).timestamp(),
+            3600.0,
+        )
+
+        # Clock returns to normal (2026-12-28 05:06) and SMTP recovers -> sent immediately on next pass!
+        should_fail["flag"] = False
+        res_ok = reporter.process_pending(now_dt=datetime(2026, 12, 28, 5, 6, 0))
+        self.assertEqual(res_ok["sent"], 1)
+        self.assertEqual(res_ok["remaining"], 0)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("2026-12-27", sent[0]["Subject"])
+
 
 if __name__ == "__main__":
     unittest.main()
