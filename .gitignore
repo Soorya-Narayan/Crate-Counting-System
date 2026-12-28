@@ -50,4 +50,6 @@ data/camera_config.json
 data/pending_crate_audits.json
 data/auth.json
 data/secret.key
+data/email_config.json
+data/pending_email_reports.json
 data/*.tmp

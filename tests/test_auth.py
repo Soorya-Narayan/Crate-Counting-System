@@ -303,12 +303,21 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
         cls.tmpdir = tempfile.TemporaryDirectory()
         cls._orig_env = {
             k: os.environ.get(k)
-            for k in ("VISION_SKIP_RUNTIME", "VISION_AUTH_PATH", "VISION_SECRET_KEY_PATH", "SHIFT_DB_PATH")
+            for k in (
+                "VISION_SKIP_RUNTIME",
+                "VISION_AUTH_PATH",
+                "VISION_SECRET_KEY_PATH",
+                "SHIFT_DB_PATH",
+                "VISION_EMAIL_CONFIG_PATH",
+                "VISION_EMAIL_QUEUE_PATH",
+            )
         }
         os.environ["VISION_SKIP_RUNTIME"] = "1"
         os.environ["VISION_AUTH_PATH"] = os.path.join(cls.tmpdir.name, "auth.json")
         os.environ["VISION_SECRET_KEY_PATH"] = os.path.join(cls.tmpdir.name, "secret.key")
         os.environ["SHIFT_DB_PATH"] = os.path.join(cls.tmpdir.name, "shifts.db")
+        os.environ["VISION_EMAIL_CONFIG_PATH"] = os.path.join(cls.tmpdir.name, "email_config.json")
+        os.environ["VISION_EMAIL_QUEUE_PATH"] = os.path.join(cls.tmpdir.name, "pending_email_reports.json")
 
         if "app" in sys.modules:
             cls.app_mod = importlib.reload(sys.modules["app"])
@@ -347,8 +356,9 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             ("POST", "/api/reset_tripwire", {}),
             ("POST", "/api/shift/new", {}),
             ("POST", "/api/shift/reset_all", {}),
+            ("POST", "/api/email/send_test", {}),
         ]
-        self.assertEqual(len(protected_routes), 19)
+        self.assertEqual(len(protected_routes), 20)
 
         # 1. Before PIN is configured: every protected route returns 403 PIN_NOT_CONFIGURED
         for method, path, body in protected_routes:

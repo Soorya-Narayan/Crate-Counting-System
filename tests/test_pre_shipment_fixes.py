@@ -434,12 +434,20 @@ class TestPreShipmentFixes(unittest.TestCase):
         self.assertFalse(should_auto_rotate_shift("2026-12-28T05:00:01", datetime(2026, 12, 28, 14, 0, 0)))
 
         # End-to-end app.check_and_apply_daily_shift_reset test (idempotent: rotates once, not twice)
+        from email_reporter import DailyEmailReporter
+
         with tempfile.TemporaryDirectory() as tmp:
             orig_sl = vision_app.shift_logger
+            orig_emailer = vision_app.daily_email_reporter
             orig_shift = dict(vision_app._last_committed_shift)
             orig_crate = vision_app._last_committed_crate
             try:
                 test_sl = ShiftLogger(db_path=os.path.join(tmp, "auto_reset.db"))
+                test_emailer = DailyEmailReporter(
+                    shift_logger=test_sl,
+                    config_path=os.path.join(tmp, "email_config.json"),
+                    queue_path=os.path.join(tmp, "pending_email_reports.json"),
+                )
                 # Backdate shift 1 to yesterday 05:00:05
                 with test_sl._db() as conn:
                     conn.execute(
@@ -448,23 +456,28 @@ class TestPreShipmentFixes(unittest.TestCase):
                     )
                     conn.commit()
                 vision_app.shift_logger = test_sl
+                vision_app.daily_email_reporter = test_emailer
                 vision_app.reconcile_totals_from_db()
 
-                # Before 05:00 today -> no rotation
+                # Before 05:00 today -> no rotation, no email queued
                 self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 4, 59, 0)))
                 self.assertEqual(test_sl.active_shift_id, 1)
+                self.assertEqual(test_emailer.get_public_status()["pending_count"], 0)
 
-                # At 05:00:01 today -> rotates to shift 2
+                # At 05:00:01 today -> rotates to shift 2 AND enqueues 2026-12-27 daily report email
                 rotated = vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 5, 0, 1))
                 self.assertIsNotNone(rotated)
                 self.assertEqual(rotated["id"], 2)
                 self.assertEqual(test_sl.active_shift_id, 2)
+                self.assertEqual(test_emailer.get_public_status()["pending_count"], 1)
 
-                # Calling again right after (or later same day) -> does NOT double-rotate!
+                # Calling again right after (or later same day) -> does NOT double-rotate or double-queue!
                 self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 5, 5, 0)))
                 self.assertEqual(test_sl.active_shift_id, 2)
+                self.assertEqual(test_emailer.get_public_status()["pending_count"], 1)
             finally:
                 vision_app.shift_logger = orig_sl
+                vision_app.daily_email_reporter = orig_emailer
                 with vision_app._committed_state_lock:
                     vision_app._last_committed_shift = orig_shift
                     vision_app._last_committed_crate = orig_crate

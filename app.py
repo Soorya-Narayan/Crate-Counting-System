@@ -8,13 +8,20 @@ Baumer GigE Machine Vision Camera + Ultralytics YOLOv8 + Lens ISP Pipeline
 import os
 import sys
 
-# Handle CLI supervisor PIN setup BEFORE importing/initializing Hailo, YOLO, or camera threads
+# Handle CLI setup commands BEFORE importing/initializing Hailo, YOLO, or camera threads
 if __name__ == "__main__" and "--set-pin" in sys.argv:
     from auth import run_set_pin_cli
     sys.exit(
         run_set_pin_cli(
             auth_path=os.environ.get("VISION_AUTH_PATH", "data/auth.json"),
             secret_path=os.environ.get("VISION_SECRET_KEY_PATH", "data/secret.key"),
+        )
+    )
+if __name__ == "__main__" and "--setup-email" in sys.argv:
+    from email_reporter import run_setup_email_cli
+    sys.exit(
+        run_setup_email_cli(
+            config_path=os.environ.get("VISION_EMAIL_CONFIG_PATH", "data/email_config.json"),
         )
     )
 
@@ -35,10 +42,12 @@ from ultralytics import YOLO
 from auth import PIN_NOT_CONFIGURED_MSG, SupervisorAuthManager, register_auth_routes
 from baumer_camera import BaumerCamera
 from counting import CrateCountingEngine
+from email_reporter import DailyEmailReporter
 from remote_access import RemoteAccessMonitor
 from shift_logger import (
     CrateAuditRetryQueue,
     ShiftLogger,
+    latest_daily_reset_boundary,
     next_daily_reset_time,
     parse_daily_reset_time,
     parse_export_range,
@@ -649,6 +658,17 @@ except ValueError as _e:
     logger.warning(f"{_e} — falling back to daily 05:00 AM auto-shift reset.")
     _AUTO_SHIFT_RESET_HM = (5, 0)
 
+daily_email_reporter = DailyEmailReporter(
+    shift_logger=shift_logger,
+    config_path=os.environ.get("VISION_EMAIL_CONFIG_PATH", "data/email_config.json"),
+    queue_path=os.environ.get("VISION_EMAIL_QUEUE_PATH", "data/pending_email_reports.json"),
+    logo_paths={
+        "goose": os.path.join(app.root_path, "static", "img", "goose_brand_logo.png"),
+        "mexai": os.path.join(app.root_path, "static", "img", "mexai_logo.png"),
+        "client": os.path.join(app.root_path, "static", "img", "milma_client_logo.png"),
+    },
+)
+
 
 def get_auto_shift_reset_status(now: Optional[datetime] = None) -> Dict[str, Any]:
     if _AUTO_SHIFT_RESET_HM is None:
@@ -720,6 +740,11 @@ def check_and_apply_daily_shift_reset(now: Optional[datetime] = None) -> Optiona
         new_shift = _rotate_to_new_shift_locked(
             notes=f"Auto-rotated at daily {h:02d}:{m:02d} schedule"
         )
+        boundary_dt = latest_daily_reset_boundary(ref_now, hour=h, minute=m)
+        daily_email_reporter.enqueue_daily_report(
+            boundary_dt=boundary_dt,
+            expected_pouches=expected_pouches_per_crate,
+        )
         logger.info(
             f"Daily {h:02d}:{m:02d} auto-shift rollover: closed {old_code} -> started {new_shift['shift_code']}"
         )
@@ -727,10 +752,11 @@ def check_and_apply_daily_shift_reset(now: Optional[datetime] = None) -> Optiona
 
 
 def daily_shift_rollover_worker() -> None:
-    """Background scheduler checking every 15s for the daily 05:00 AM shift rollover."""
+    """Background scheduler checking every 15s for the daily 05:00 AM shift rollover & email delivery."""
     # Catch missed 05:00 AM rollover immediately on boot (e.g. Pi was powered off overnight)
     try:
         check_and_apply_daily_shift_reset()
+        daily_email_reporter.process_pending()
     except Exception as e:
         logger.warning(f"Startup daily shift rollover check error: {e}")
 
@@ -739,6 +765,7 @@ def daily_shift_rollover_worker() -> None:
             break
         try:
             check_and_apply_daily_shift_reset()
+            daily_email_reporter.process_pending()
         except Exception as e:
             logger.warning(f"daily_shift_rollover_worker loop error: {e}")
 
@@ -2011,6 +2038,7 @@ def get_status():
     payload["expected_pouches"] = expected_pouches_per_crate
     payload["confidence_cutoff"] = confidence_cutoff
     payload["auto_shift_reset"] = get_auto_shift_reset_status()
+    payload["daily_email"] = daily_email_reporter.get_public_status()
     return jsonify(payload)
 
 
@@ -2590,6 +2618,44 @@ def export_shift_pdf():
     res.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     res.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return res
+
+
+@app.route('/api/email/send_test', methods=['POST'])
+@require_supervisor
+def send_test_report_email():
+    """Send an immediate test/on-demand production report email to configured Milma supervisors."""
+    data = request.json or {}
+    now_dt = datetime.now()
+    try:
+        start_ts, end_ts = parse_export_range(data.get("start"), data.get("end"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    if not start_ts and not end_ts:
+        shift_snap, _ = _get_committed_snapshot()
+        start_ts = shift_snap.get("started_at") or now_dt.replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S")
+        end_ts = now_dt.strftime("%Y-%m-%dT%H:%M:%S")
+    elif not start_ts:
+        start_ts = now_dt.replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%S")
+    elif not end_ts:
+        end_ts = now_dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+    report_date = str(data.get("report_date") or start_ts[:10])
+    is_test = bool(data.get("is_test", True))
+    recipients_override = data.get("recipients")
+    try:
+        res = daily_email_reporter.send_range_report_now(
+            start_ts=start_ts,
+            end_ts=end_ts,
+            report_date=report_date,
+            expected_pouches=expected_pouches_per_crate,
+            is_test=is_test,
+            recipients_override=recipients_override,
+        )
+        return jsonify(res)
+    except Exception as e:
+        logger.warning(f"Manual/test email send failed: {e}")
+        return jsonify({"ok": False, "error": str(e)}), 400
 
 
 if __name__ == '__main__':
