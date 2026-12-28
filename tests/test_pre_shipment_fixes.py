@@ -475,6 +475,13 @@ class TestPreShipmentFixes(unittest.TestCase):
                 self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 5, 5, 0)))
                 self.assertEqual(test_sl.active_shift_id, 2)
                 self.assertEqual(test_emailer.get_public_status()["pending_count"], 1)
+
+                # Verify daily_shift_rollover_worker exits cleanly on _shutdown_event without NameError
+                vision_app._shutdown_event.set()
+                try:
+                    vision_app.daily_shift_rollover_worker()
+                finally:
+                    vision_app._shutdown_event.clear()
             finally:
                 vision_app.shift_logger = orig_sl
                 vision_app.daily_email_reporter = orig_emailer

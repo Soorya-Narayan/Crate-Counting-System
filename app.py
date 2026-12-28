@@ -765,8 +765,8 @@ def daily_shift_rollover_worker() -> None:
     except Exception as e:
         logger.warning(f"Startup daily shift rollover check error: {e}")
 
-    while not _shutdown_requested.is_set():
-        if _shutdown_requested.wait(timeout=15.0):
+    while not _shutdown_event.is_set():
+        if _shutdown_event.wait(timeout=15.0):
             break
         try:
             check_and_apply_daily_shift_reset()
