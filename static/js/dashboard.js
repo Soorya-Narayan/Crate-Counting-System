@@ -547,7 +547,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const sh = data.active_shift;
             const lowConf = Number(sh.low_confidence_crates || 0);
             if (activeShiftMeta && sh.shift_code) {
-                activeShiftMeta.textContent = `Active Shift: ${sh.shift_code} | Started ${(sh.started_at || '').replace('T', ' ')} | Low Conf: ${lowConf}`;
+                const autoReset = data.auto_shift_reset && data.auto_shift_reset.enabled
+                    ? ` | Daily Reset: ${data.auto_shift_reset.time}`
+                    : '';
+                activeShiftMeta.textContent = `Active Shift: ${sh.shift_code} | Started ${(sh.started_at || '').replace('T', ' ')} | Low Conf: ${lowConf}${autoReset}`;
             }
             if (shiftTotalCrates) shiftTotalCrates.textContent = (sh.total_crates || 0).toLocaleString();
             if (shiftTotalPouches) shiftTotalPouches.textContent = (sh.total_pouches || 0).toLocaleString();

@@ -18,7 +18,7 @@ import logging
 import os
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from counting import classify_crate_fill
@@ -60,6 +60,62 @@ def parse_export_range(
     if start_ts and end_ts and start_ts > end_ts:
         raise ValueError("Start date/time must be earlier than or equal to end date/time.")
     return start_ts, end_ts
+
+
+def parse_daily_reset_time(spec: Optional[str]) -> Optional[Tuple[int, int]]:
+    """
+    Parse daily shift auto-reset time string 'HH:MM' (24-hour local time).
+    Returns None if disabled ('off', 'none', 'false', '').
+    Defaults to (5, 0) if invalid.
+    """
+    if spec is None:
+        return (5, 0)
+    s = str(spec).strip().lower()
+    if s in ("", "off", "none", "false", "0", "disabled"):
+        return None
+    parts = s.split(":")
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        h, m = int(parts[0]), int(parts[1])
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return (h, m)
+    raise ValueError(f"Invalid AUTO_SHIFT_RESET_TIME '{spec}'. Expected HH:MM (24h) or 'off'.")
+
+
+def latest_daily_reset_boundary(now: datetime, hour: int = 5, minute: int = 0) -> datetime:
+    """Return the most recent local HH:MM:00 rollover timestamp at or before `now`."""
+    today_boundary = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if now >= today_boundary:
+        return today_boundary
+    return today_boundary - timedelta(days=1)
+
+
+def next_daily_reset_time(now: datetime, hour: int = 5, minute: int = 0) -> datetime:
+    """Return the next upcoming local HH:MM:00 rollover timestamp strictly after `now`."""
+    today_boundary = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if now < today_boundary:
+        return today_boundary
+    return today_boundary + timedelta(days=1)
+
+
+def should_auto_rotate_shift(
+    started_at_iso: Optional[str],
+    now: datetime,
+    hour: int = 5,
+    minute: int = 0,
+) -> bool:
+    """
+    Return True when the active shift started strictly before the most recent daily
+    rollover boundary (default 05:00 AM local time). Handles both live 05:00 crossing
+    and power-off/reboot recovery across 05:00 without ever double-rotating.
+    """
+    if not started_at_iso:
+        return False
+    try:
+        started_dt = datetime.fromisoformat(str(started_at_iso).strip().replace(" ", "T"))
+    except Exception:
+        return False
+    boundary = latest_daily_reset_boundary(now, hour=hour, minute=minute)
+    return started_dt < boundary
 
 
 class ShiftLogger:
@@ -183,7 +239,7 @@ class ShiftLogger:
     def _generate_shift_code() -> str:
         now = datetime.now()
         hour = now.hour
-        if 6 <= hour < 14:
+        if 5 <= hour < 14:
             slot = "MORNING"
         elif 14 <= hour < 22:
             slot = "EVENING"

@@ -24,6 +24,7 @@ import json
 import queue
 import logging
 import threading
+from datetime import datetime
 from typing import Dict, Any, List, Tuple, Optional
 
 import cv2
@@ -35,7 +36,14 @@ from auth import PIN_NOT_CONFIGURED_MSG, SupervisorAuthManager, register_auth_ro
 from baumer_camera import BaumerCamera
 from counting import CrateCountingEngine
 from remote_access import RemoteAccessMonitor
-from shift_logger import CrateAuditRetryQueue, ShiftLogger, parse_export_range
+from shift_logger import (
+    CrateAuditRetryQueue,
+    ShiftLogger,
+    next_daily_reset_time,
+    parse_daily_reset_time,
+    parse_export_range,
+    should_auto_rotate_shift,
+)
 from hailo_detector import HailoYOLODetector, is_hailo_available
 from white_balance import (
     BUILTIN_PROFILES,
@@ -632,6 +640,107 @@ def audit_retry_worker() -> None:
                 flush_pending_crate_audits()
         except Exception as e:
             logger.warning(f"audit_retry_worker loop error: {e}")
+
+
+# Daily Automatic Shift Reset Schedule (default: 05:00 AM local time; set AUTO_SHIFT_RESET_TIME=off to disable)
+try:
+    _AUTO_SHIFT_RESET_HM = parse_daily_reset_time(os.environ.get("AUTO_SHIFT_RESET_TIME", "05:00"))
+except ValueError as _e:
+    logger.warning(f"{_e} — falling back to daily 05:00 AM auto-shift reset.")
+    _AUTO_SHIFT_RESET_HM = (5, 0)
+
+
+def get_auto_shift_reset_status(now: Optional[datetime] = None) -> Dict[str, Any]:
+    if _AUTO_SHIFT_RESET_HM is None:
+        return {"enabled": False, "time": None, "next_reset_at": None}
+    h, m = _AUTO_SHIFT_RESET_HM
+    ref_now = now or datetime.now()
+    nxt = next_daily_reset_time(ref_now, hour=h, minute=m)
+    return {
+        "enabled": True,
+        "time": f"{h:02d}:{m:02d}",
+        "next_reset_at": nxt.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+
+
+def _rotate_to_new_shift_locked(notes: str = "") -> Dict[str, Any]:
+    """Caller MUST hold `shift_rotation_lock`."""
+    global tracker_state, _last_committed_shift, _last_committed_crate
+    db_writer.drain(timeout_s=5.0)
+    if audit_retry_queue.get_status()["pending_count"] > 0:
+        flush_pending_crate_audits()
+    new_shift = shift_logger.start_new_shift(notes=notes)
+    new_shift.setdefault("low_confidence_crates", 0)
+    with _committed_state_lock:
+        _last_committed_shift = dict(new_shift)
+        _last_committed_crate = None
+    with counting_lock:
+        counting_engine.reset_shift(0, 0, last_crate=None)
+        audit_status = counting_engine.last_audit_status
+        audit_class = counting_engine.last_audit_class
+    tracker_state["total_counted_pouches"] = 0
+    tracker_state["total_counted_crates"] = 0
+    tracker_state["current_crate_pouches"] = None
+    tracker_state["loose_pouches_in_view"] = 0
+    tracker_state["last_audit_status"] = audit_status
+    tracker_state["last_audit_class"] = audit_class
+    with frame_cond:
+        latest_telemetry["active_shift"] = dict(new_shift)
+        latest_telemetry["total_counted_crates"] = 0
+        latest_telemetry["total_counted_pouches"] = 0
+        latest_telemetry["low_confidence_crates"] = 0
+        latest_telemetry["current_crate_pouches"] = None
+        latest_telemetry["loose_pouches_in_view"] = 0
+        latest_telemetry["last_audit_status"] = audit_status
+        latest_telemetry["last_audit_class"] = audit_class
+        latest_telemetry["db_health"] = get_db_health_status()
+    return new_shift
+
+
+def check_and_apply_daily_shift_reset(now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """
+    Archive the active shift and open a fresh one if the active shift started before
+    the most recent scheduled daily reset boundary (default 05:00 AM local time).
+    Safe to call repeatedly; never double-rotates for the same day.
+    """
+    if _AUTO_SHIFT_RESET_HM is None:
+        return None
+    h, m = _AUTO_SHIFT_RESET_HM
+    ref_now = now or datetime.now()
+    shift_snap, _ = _get_committed_snapshot()
+    if not should_auto_rotate_shift(shift_snap.get("started_at"), ref_now, hour=h, minute=m):
+        return None
+
+    with shift_rotation_lock:
+        # Re-check inside lock so concurrent manual / scheduled rotation can never double-rotate
+        shift_snap2, _ = _get_committed_snapshot()
+        if not should_auto_rotate_shift(shift_snap2.get("started_at"), ref_now, hour=h, minute=m):
+            return None
+        old_code = shift_snap2.get("shift_code", "unknown")
+        new_shift = _rotate_to_new_shift_locked(
+            notes=f"Auto-rotated at daily {h:02d}:{m:02d} schedule"
+        )
+        logger.info(
+            f"Daily {h:02d}:{m:02d} auto-shift rollover: closed {old_code} -> started {new_shift['shift_code']}"
+        )
+        return new_shift
+
+
+def daily_shift_rollover_worker() -> None:
+    """Background scheduler checking every 15s for the daily 05:00 AM shift rollover."""
+    # Catch missed 05:00 AM rollover immediately on boot (e.g. Pi was powered off overnight)
+    try:
+        check_and_apply_daily_shift_reset()
+    except Exception as e:
+        logger.warning(f"Startup daily shift rollover check error: {e}")
+
+    while not _shutdown_requested.is_set():
+        if _shutdown_requested.wait(timeout=15.0):
+            break
+        try:
+            check_and_apply_daily_shift_reset()
+        except Exception as e:
+            logger.warning(f"daily_shift_rollover_worker loop error: {e}")
 
 # Stream Frame & Telemetry State
 latest_jpeg_frame: Optional[bytes] = None
@@ -1819,6 +1928,7 @@ def video_capture_worker():
 video_thread = None
 audit_retry_thread = None
 shutdown_watcher_thread = None
+daily_rollover_thread = None
 if not _SKIP_RUNTIME:
     shutdown_watcher_thread = threading.Thread(target=_shutdown_watcher_thread, name="ShutdownWatcher", daemon=True)
     shutdown_watcher_thread.start()
@@ -1827,6 +1937,8 @@ if not _SKIP_RUNTIME:
     video_thread.start()
     audit_retry_thread = threading.Thread(target=audit_retry_worker, daemon=True)
     audit_retry_thread.start()
+    daily_rollover_thread = threading.Thread(target=daily_shift_rollover_worker, name="DailyShiftRollover", daemon=True)
+    daily_rollover_thread.start()
 
 
 # ==============================================================================
@@ -1898,6 +2010,7 @@ def get_status():
     payload["remote_access"] = remote_access_monitor.get_status()
     payload["expected_pouches"] = expected_pouches_per_crate
     payload["confidence_cutoff"] = confidence_cutoff
+    payload["auto_shift_reset"] = get_auto_shift_reset_status()
     return jsonify(payload)
 
 
@@ -2352,39 +2465,10 @@ def toggle_detection():
 @require_supervisor
 def reset_tripwire():
     """Closes active shift into SQLite history and starts a fresh shift counter."""
-    global tracker_state, _last_committed_shift, _last_committed_crate
     data = request.json or {}
     notes = str(data.get("notes", "")).strip()
     with shift_rotation_lock:
-        # Drain in-flight async DB writer queue and any pending retries before rotating shift
-        db_writer.drain(timeout_s=5.0)
-        if audit_retry_queue.get_status()["pending_count"] > 0:
-            flush_pending_crate_audits()
-        new_shift = shift_logger.start_new_shift(notes=notes)
-        new_shift.setdefault("low_confidence_crates", 0)
-        with _committed_state_lock:
-            _last_committed_shift = dict(new_shift)
-            _last_committed_crate = None
-        with counting_lock:
-            counting_engine.reset_shift(0, 0, last_crate=None)
-            audit_status = counting_engine.last_audit_status
-            audit_class = counting_engine.last_audit_class
-        tracker_state["total_counted_pouches"] = 0
-        tracker_state["total_counted_crates"] = 0
-        tracker_state["current_crate_pouches"] = None
-        tracker_state["loose_pouches_in_view"] = 0
-        tracker_state["last_audit_status"] = audit_status
-        tracker_state["last_audit_class"] = audit_class
-        with frame_cond:
-            latest_telemetry["active_shift"] = dict(new_shift)
-            latest_telemetry["total_counted_crates"] = 0
-            latest_telemetry["total_counted_pouches"] = 0
-            latest_telemetry["low_confidence_crates"] = 0
-            latest_telemetry["current_crate_pouches"] = None
-            latest_telemetry["loose_pouches_in_view"] = 0
-            latest_telemetry["last_audit_status"] = audit_status
-            latest_telemetry["last_audit_class"] = audit_class
-            latest_telemetry["db_health"] = get_db_health_status()
+        new_shift = _rotate_to_new_shift_locked(notes=notes)
     return jsonify({
         "total_counted_pouches": 0,
         "total_counted_crates": 0,

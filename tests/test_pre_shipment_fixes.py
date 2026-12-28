@@ -398,6 +398,77 @@ class TestPreShipmentFixes(unittest.TestCase):
             self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
             self.assertGreater(len(pdf_bytes), 2000)
 
+    def test_daily_5am_auto_shift_rollover_logic_and_app_hook(self):
+        """Daily 05:00 AM shift reset handles live crossing, overnight power-off, and no double-rotation."""
+        from datetime import datetime
+        from shift_logger import (
+            latest_daily_reset_boundary,
+            next_daily_reset_time,
+            parse_daily_reset_time,
+            should_auto_rotate_shift,
+        )
+
+        self.assertEqual(parse_daily_reset_time("05:00"), (5, 0))
+        self.assertIsNone(parse_daily_reset_time("off"))
+        with self.assertRaises(ValueError):
+            parse_daily_reset_time("25:99")
+
+        # 04:59:59 -> latest boundary was yesterday 05:00, next is today 05:00
+        t_before = datetime(2026, 12, 28, 4, 59, 59)
+        self.assertEqual(latest_daily_reset_boundary(t_before, 5, 0), datetime(2026, 12, 27, 5, 0, 0))
+        self.assertEqual(next_daily_reset_time(t_before, 5, 0), datetime(2026, 12, 28, 5, 0, 0))
+        self.assertFalse(should_auto_rotate_shift("2026-12-27T05:00:02", t_before))
+        self.assertFalse(should_auto_rotate_shift("2026-12-28T03:00:00", t_before))
+
+        # 05:00:00 -> latest boundary is today 05:00, next is tomorrow 05:00
+        t_at = datetime(2026, 12, 28, 5, 0, 0)
+        self.assertEqual(latest_daily_reset_boundary(t_at, 5, 0), datetime(2026, 12, 28, 5, 0, 0))
+        self.assertEqual(next_daily_reset_time(t_at, 5, 0), datetime(2026, 12, 29, 5, 0, 0))
+        # Shift started yesterday or at 03:00 today -> MUST rotate
+        self.assertTrue(should_auto_rotate_shift("2026-12-27T05:00:02", t_at))
+        self.assertTrue(should_auto_rotate_shift("2026-12-28T03:00:00", t_at))
+        # Overnight power-off: started yesterday 23:30, Pi boots today 06:15 -> MUST rotate
+        self.assertTrue(should_auto_rotate_shift("2026-12-27T23:30:00", datetime(2026, 12, 28, 6, 15, 0)))
+        # Already rotated today at 05:00:01 -> must NOT rotate again today
+        self.assertFalse(should_auto_rotate_shift("2026-12-28T05:00:01", datetime(2026, 12, 28, 5, 0, 30)))
+        self.assertFalse(should_auto_rotate_shift("2026-12-28T05:00:01", datetime(2026, 12, 28, 14, 0, 0)))
+
+        # End-to-end app.check_and_apply_daily_shift_reset test (idempotent: rotates once, not twice)
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_sl = vision_app.shift_logger
+            orig_shift = dict(vision_app._last_committed_shift)
+            orig_crate = vision_app._last_committed_crate
+            try:
+                test_sl = ShiftLogger(db_path=os.path.join(tmp, "auto_reset.db"))
+                # Backdate shift 1 to yesterday 05:00:05
+                with test_sl._db() as conn:
+                    conn.execute(
+                        "UPDATE shifts SET started_at = ? WHERE id = ?",
+                        ("2026-12-27T05:00:05", test_sl.active_shift_id),
+                    )
+                    conn.commit()
+                vision_app.shift_logger = test_sl
+                vision_app.reconcile_totals_from_db()
+
+                # Before 05:00 today -> no rotation
+                self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 4, 59, 0)))
+                self.assertEqual(test_sl.active_shift_id, 1)
+
+                # At 05:00:01 today -> rotates to shift 2
+                rotated = vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 5, 0, 1))
+                self.assertIsNotNone(rotated)
+                self.assertEqual(rotated["id"], 2)
+                self.assertEqual(test_sl.active_shift_id, 2)
+
+                # Calling again right after (or later same day) -> does NOT double-rotate!
+                self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 5, 5, 0)))
+                self.assertEqual(test_sl.active_shift_id, 2)
+            finally:
+                vision_app.shift_logger = orig_sl
+                with vision_app._committed_state_lock:
+                    vision_app._last_committed_shift = orig_shift
+                    vision_app._last_committed_crate = orig_crate
+
 
 if __name__ == "__main__":
     unittest.main()
