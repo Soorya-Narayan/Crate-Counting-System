@@ -400,6 +400,7 @@ class DailyEmailReporter:
         self._smtp_sender = smtp_sender
         self._lock = threading.Lock()
         self._warned_no_recipients = False
+        self._warned_future_dates = False
         self._state: Dict[str, Any] = {
             "pending": [],
             "sent_dates": [],
@@ -587,8 +588,29 @@ class DailyEmailReporter:
         latest_report_date = (latest_boundary - timedelta(days=1)).date()
 
         with self._lock:
-            anchor_str = self._state.get("last_handled_date") or self._state.get("last_sent_date")
-            anchor_date = _parse_iso_date(anchor_str)
+            recorded_strs = set(self._state["handled_dates"]) | set(self._state["sent_dates"])
+            all_parsed = [d for d in (_parse_iso_date(s) for s in recorded_strs) if d is not None]
+            future_dates = [d for d in all_parsed if d > latest_report_date]
+            # Also notice if last_handled_date / last_sent_date are in the future
+            for k in ("last_handled_date", "last_sent_date"):
+                kd = _parse_iso_date(self._state.get(k))
+                if kd is not None and kd > latest_report_date:
+                    future_dates.append(kd)
+
+            eligible_dates = [d for d in all_parsed if d <= latest_report_date]
+            anchor_date = max(eligible_dates) if eligible_dates else None
+
+            if future_dates:
+                if not self._warned_future_dates:
+                    max_fut = max(future_dates).isoformat()
+                    logger.warning(
+                        f"Future report date(s) detected in email state (latest={max_fut}, "
+                        f"current completed day={latest_report_date.isoformat()}) — ignoring "
+                        f"future dates for anchor calculation without deleting them."
+                    )
+                    self._warned_future_dates = True
+            else:
+                self._warned_future_dates = False
 
         if anchor_date is None:
             candidate_dates = [latest_report_date]
@@ -756,6 +778,21 @@ class DailyEmailReporter:
             return False
         return (ref_dt.date() - rep_d).days > self.max_age_days
 
+    @staticmethod
+    def _is_job_in_future(job: Dict[str, Any], ref_dt: datetime) -> bool:
+        """Return True if the job's operational day has not ended yet according to `ref_dt`."""
+        end_ts = job.get("end_ts")
+        if end_ts:
+            try:
+                end_dt = datetime.fromisoformat(str(end_ts).strip().replace(" ", "T"))
+                return ref_dt <= end_dt
+            except ValueError:
+                pass
+        rep_d = _parse_iso_date(job.get("report_date"))
+        if rep_d is not None:
+            return ref_dt.date() <= rep_d
+        return False
+
     def _compute_backoff_s(self, attempts: int) -> float:
         exp = max(0, int(attempts) - 1)
         return min(self.retry_interval_s * (2 ** exp), self.max_retry_interval_s)
@@ -819,13 +856,22 @@ class DailyEmailReporter:
                 rem = len(self._state["pending"])
             return {"sent": 0, "remaining": rem, "expired": expired_count, "deferred_reason": reason}
 
-        # 3. Snapshot all due jobs and process independently so one failure never blocks others
+        # 3. Snapshot all due jobs whose operational day has ended (skip future-dated jobs cleanly)
         with self._lock:
-            due_jobs = [
-                dict(j)
-                for j in self._state["pending"]
-                if cur_ts >= float(j.get("next_attempt_at", 0.0))
-            ]
+            due_jobs = []
+            future_pending = []
+            for j in self._state["pending"]:
+                if self._is_job_in_future(j, ref_dt):
+                    future_pending.append(str(j.get("report_date") or j.get("end_ts") or ""))
+                    continue
+                if cur_ts >= float(j.get("next_attempt_at", 0.0)):
+                    due_jobs.append(dict(j))
+            if future_pending and not self._warned_future_dates:
+                logger.warning(
+                    f"Deferring future-dated pending report(s) {future_pending} until "
+                    f"their operational day ends (current clock={ref_dt.isoformat(timespec='seconds')})."
+                )
+                self._warned_future_dates = True
 
         sent_count = 0
         last_err_str = ""

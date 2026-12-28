@@ -595,6 +595,164 @@ class TestEmailReporter(unittest.TestCase):
         self.assertEqual(adm["from_addr"], "vision@example.com")
         self.assertEqual(adm["smtp_host"], "smtp.example.com")
 
+    def test_clock_jump_to_future_then_return_queues_current_and_next_day_without_deleting_state(self):
+        """
+        Issue 2 (clock jump without restart):
+          - Clock jumps to 2027-06-01 (records 2027-05-31 in state & pending), then returns to
+            2026-12-29 05:01.
+          - Future-dated pending job (2027-05-31) is NOT sent and NOT deleted, attempts stay 0.
+          - 2026-12-28 report IS queued and sent, and next day (2026-12-29) is queued & sent as normal.
+          - Future-date warning logs once, not on every 15s pass.
+        """
+        self._write_valid_config()
+        sent = []
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+
+        # Clock jumps to 2027-06-01 05:01 -> queues 2027-05-31 (stays pending before SMTP runs)
+        q_future = reporter.enqueue_missing_daily_reports(now=datetime(2027, 6, 1, 5, 1, 0))
+        self.assertEqual([j["report_date"] for j in q_future], ["2027-05-31"])
+        self.assertEqual(reporter._state["last_handled_date"], "2027-05-31")
+
+        # Clock returns to 2026-12-29 05:01 -> warning logged ONCE, 2026-12-28 queued & sent,
+        # while 2027-05-31 stays queued (not sent, not deleted, attempts == 0)
+        with self.assertLogs("EmailReporter", level="WARNING") as cm:
+            q_dec28 = reporter.enqueue_missing_daily_reports(now=datetime(2026, 12, 29, 5, 1, 0))
+            res_dec28 = reporter.process_pending(now_dt=datetime(2026, 12, 29, 5, 1, 0))
+            # Repeated 15s passes must NOT spam warnings
+            reporter.enqueue_missing_daily_reports(now=datetime(2026, 12, 29, 5, 1, 15))
+            reporter.process_pending(now_dt=datetime(2026, 12, 29, 5, 1, 15))
+            reporter.enqueue_missing_daily_reports(now=datetime(2026, 12, 29, 5, 1, 30))
+            reporter.process_pending(now_dt=datetime(2026, 12, 29, 5, 1, 30))
+
+        future_warnings = [m for m in cm.output if "future" in m.lower()]
+        self.assertEqual(len(future_warnings), 1)
+        self.assertEqual([j["report_date"] for j in q_dec28], ["2026-12-28"])
+        self.assertEqual(res_dec28["sent"], 1)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("2026-12-28", sent[0]["Subject"])
+
+        # Future date preserved in state and pending job kept with attempts == 0
+        self.assertIn("2027-05-31", reporter._state["handled_dates"])
+        self.assertEqual([j["report_date"] for j in reporter._state["pending"]], ["2027-05-31"])
+        self.assertEqual(reporter._state["pending"][0]["attempts"], 0)
+
+        # Next day (2026-12-30 05:01): 2026-12-29 is queued and sent normally
+        q_dec29 = reporter.enqueue_missing_daily_reports(now=datetime(2026, 12, 30, 5, 1, 0))
+        self.assertEqual([j["report_date"] for j in q_dec29], ["2026-12-29"])
+        res_dec29 = reporter.process_pending(now_dt=datetime(2026, 12, 30, 5, 1, 0))
+        self.assertEqual(res_dec29["sent"], 1)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("2026-12-29", sent[1]["Subject"])
+
+    def test_clock_jump_to_future_with_restart_in_between(self):
+        """Issue 2: Clock jumps to 2027-06-01, process restarts, clock returns to 2026-12-29 05:01 -> recovers cleanly."""
+        self._write_valid_config()
+        sent = []
+
+        # Process 1 sees future clock 2027-06-01 and even sends/persists 2027-05-31
+        r1 = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        r1.enqueue_missing_daily_reports(now=datetime(2027, 6, 1, 5, 1, 0))
+        r1.process_pending(now_dt=datetime(2027, 6, 1, 5, 1, 5))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("2027-05-31", sent[0]["Subject"])
+
+        # Restart with real clock 2026-12-29 05:01
+        r2 = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        q1 = r2.enqueue_missing_daily_reports(now=datetime(2026, 12, 29, 5, 1, 0))
+        self.assertEqual([j["report_date"] for j in q1], ["2026-12-28"])
+        r2.process_pending(now_dt=datetime(2026, 12, 29, 5, 1, 5))
+        self.assertEqual(len(sent), 2)
+        self.assertIn("2026-12-28", sent[1]["Subject"])
+
+        # Restart again before next day -> 2026-12-29 queues and sends normally; 2027-05-31 still preserved
+        r3 = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        self.assertIn("2027-05-31", r3._state["handled_dates"])
+        q2 = r3.enqueue_missing_daily_reports(now=datetime(2026, 12, 30, 5, 1, 0))
+        self.assertEqual([j["report_date"] for j in q2], ["2026-12-29"])
+        r3.process_pending(now_dt=datetime(2026, 12, 30, 5, 1, 5))
+        self.assertEqual(len(sent), 3)
+        self.assertIn("2026-12-29", sent[2]["Subject"])
+
+    def test_clock_boots_several_days_behind_then_corrects_sends_no_duplicates(self):
+        """Safety test: Booting with clock behind (before NTP sync), then syncing forward, never duplicates emails."""
+        self._write_valid_config()
+        sent = []
+        r1 = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        # Normal operation for Dec 24, Dec 25, Dec 26, Dec 27
+        for day in (25, 26, 27, 28):
+            dt = datetime(2026, 12, day, 5, 1, 0)
+            r1.enqueue_missing_daily_reports(now=dt)
+            r1.process_pending(now_dt=dt)
+        self.assertEqual(len(sent), 4)
+
+        # Pi reboots with clock stuck 3 days behind (Dec 25 06:00) before NTP sync
+        r_behind = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        self.assertEqual(r_behind.enqueue_missing_daily_reports(now=datetime(2026, 12, 25, 6, 0, 0)), [])
+        self.assertEqual(r_behind.process_pending(now_dt=datetime(2026, 12, 25, 6, 0, 5))["sent"], 0)
+        # Real handled/sent dates (Dec 25, Dec 26, Dec 27) MUST still be intact on disk!
+        for d in ("2026-12-25", "2026-12-26", "2026-12-27"):
+            self.assertIn(d, r_behind._state["handled_dates"])
+            self.assertIn(d, r_behind._state["sent_dates"])
+
+        # NTP corrects clock back to Dec 28 06:05 -> zero duplicate emails!
+        self.assertEqual(r_behind.enqueue_missing_daily_reports(now=datetime(2026, 12, 28, 6, 5, 0)), [])
+        self.assertEqual(r_behind.process_pending(now_dt=datetime(2026, 12, 28, 6, 5, 5))["sent"], 0)
+        self.assertEqual(len(sent), 4)
+
+    def test_normal_daily_operation_sends_one_report_per_day_once(self):
+        """Safety test: Over 5 consecutive normal days with repeated 15s ticks, exactly 1 report per day is sent."""
+        self._write_valid_config()
+        sent = []
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        for day in range(25, 30):
+            # Multiple passes before 05:00 and after 05:00 each day
+            for hh, mm, ss in ((4, 59, 45), (5, 0, 5), (5, 0, 20), (12, 0, 0)):
+                dt = datetime(2026, 12, day, hh, mm, ss)
+                reporter.enqueue_missing_daily_reports(now=dt)
+                reporter.process_pending(now_dt=dt)
+
+        # Dec 25 04:59:45 triggers initial latest completed day (Dec 23), then Dec 24..Dec 28 -> 6 unique days, 0 duplicates
+        subjects = [m["Subject"] for m in sent]
+        self.assertEqual(len(subjects), len(set(subjects)))
+        self.assertEqual(len(subjects), 6)
+        for expected_d in ("2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28"):
+            self.assertTrue(any(expected_d in s for s in subjects))
+
 
 if __name__ == "__main__":
     unittest.main()

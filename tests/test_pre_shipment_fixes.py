@@ -518,6 +518,96 @@ class TestPreShipmentFixes(unittest.TestCase):
                     vision_app._last_committed_shift = orig_shift
                     vision_app._last_committed_crate = orig_crate
 
+    def test_rollover_pass_isolates_rotation_and_queueing_failures(self):
+        """
+        Issue 1 (rollover isolation):
+          - If shift rotation raises (e.g. sqlite 'database is locked'), the report is STILL
+            queued and sent in the same pass, and rotation succeeds on the next pass.
+          - If report queueing raises, an already-pending email is STILL sent in the same pass.
+        """
+        from datetime import datetime
+        import sqlite3
+        from unittest import mock
+        import email_reporter as er
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_sl = vision_app.shift_logger
+            orig_emailer = vision_app.daily_email_reporter
+            orig_shift = dict(vision_app._last_committed_shift)
+            orig_crate = vision_app._last_committed_crate
+            try:
+                test_sl = ShiftLogger(db_path=os.path.join(tmp, "iso.db"))
+                cfg_path = os.path.join(tmp, "email_config.json")
+                q_path = os.path.join(tmp, "pending_email_reports.json")
+                er.save_email_config(
+                    {
+                        "enabled": True,
+                        "smtp_host": "smtp.example.com",
+                        "smtp_port": 587,
+                        "smtp_user": "vision@example.com",
+                        "smtp_password": "secret",
+                        "from_addr": "vision@example.com",
+                        "recipients": ["ops@example.com"],
+                    },
+                    config_path=cfg_path,
+                )
+                sent = []
+                test_emailer = er.DailyEmailReporter(
+                    shift_logger=test_sl,
+                    config_path=cfg_path,
+                    queue_path=q_path,
+                    smtp_sender=lambda msg, cfg: sent.append(msg),
+                )
+
+                # Backdate shift 1 to yesterday so 05:00 rotation is due
+                with test_sl._db() as conn:
+                    conn.execute(
+                        "UPDATE shifts SET started_at = ? WHERE id = ?",
+                        ("2026-12-27T05:00:05", test_sl.active_shift_id),
+                    )
+                    conn.commit()
+                vision_app.shift_logger = test_sl
+                vision_app.daily_email_reporter = test_emailer
+                vision_app.reconcile_totals_from_db()
+
+                # Case A: Rotation raises OperationalError -> report is STILL queued & sent in same pass
+                t_pass1 = datetime(2026, 12, 28, 5, 0, 10)
+                with mock.patch.object(
+                    vision_app,
+                    "_rotate_to_new_shift_locked",
+                    side_effect=sqlite3.OperationalError("database is locked"),
+                ):
+                    with self.assertLogs(level="ERROR") as cm:
+                        vision_app.run_daily_rollover_pass(now=t_pass1)
+                self.assertTrue(any("rotation step failed" in m.lower() for m in cm.output))
+                self.assertEqual(test_sl.active_shift_id, 1)  # Rotation failed as simulated
+                self.assertEqual(len(sent), 1)                # Report STILL queued & sent!
+                self.assertIn("2026-12-27", sent[0]["Subject"])
+
+                # Next 15s pass (DB lock cleared): rotation now succeeds, email is NOT sent a second time
+                vision_app.run_daily_rollover_pass(now=datetime(2026, 12, 28, 5, 0, 25))
+                self.assertEqual(test_sl.active_shift_id, 2)
+                self.assertEqual(len(sent), 1)
+
+                # Case B: Queueing raises -> an already-pending email is STILL sent in the same pass
+                test_emailer.enqueue_daily_report(boundary_dt=datetime(2026, 12, 29, 5, 0, 0))
+                with mock.patch.object(
+                    vision_app,
+                    "check_and_enqueue_daily_reports",
+                    side_effect=RuntimeError("simulated queue lookup failure"),
+                ):
+                    with self.assertLogs(level="ERROR") as cm2:
+                        vision_app.run_daily_rollover_pass(now=datetime(2026, 12, 29, 5, 0, 10))
+                self.assertTrue(any("queueing step failed" in m.lower() for m in cm2.output))
+                self.assertEqual(len(sent), 2)
+                self.assertIn("2026-12-28", sent[1]["Subject"])
+            finally:
+                vision_app.shift_logger = orig_sl
+                vision_app.daily_email_reporter = orig_emailer
+                with vision_app._committed_state_lock:
+                    vision_app._last_committed_shift = orig_shift
+                    vision_app._last_committed_crate = orig_crate
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -769,10 +769,25 @@ def check_and_enqueue_daily_reports(now: Optional[datetime] = None) -> List[Dict
 
 
 def run_daily_rollover_pass(now: Optional[datetime] = None) -> None:
-    """Run one daily shift-rollover, report-queueing, and pending-email delivery pass."""
-    check_and_apply_daily_shift_reset(now=now)
-    check_and_enqueue_daily_reports(now=now)
-    daily_email_reporter.process_pending(now_dt=now)
+    """
+    Run one daily shift-rollover, report-queueing, and pending-email delivery pass.
+    Each step runs in its own try/except so a failure in one step never blocks later
+    steps; a failed shift rotation is automatically retried on the next 15s pass.
+    """
+    try:
+        check_and_apply_daily_shift_reset(now=now)
+    except Exception:
+        logger.exception("Daily shift rotation step failed; will retry on next pass.")
+
+    try:
+        check_and_enqueue_daily_reports(now=now)
+    except Exception:
+        logger.exception("Daily report queueing step failed; will retry on next pass.")
+
+    try:
+        daily_email_reporter.process_pending(now_dt=now)
+    except Exception:
+        logger.exception("Daily pending email delivery step failed; will retry on next pass.")
 
 
 def daily_shift_rollover_worker() -> None:
