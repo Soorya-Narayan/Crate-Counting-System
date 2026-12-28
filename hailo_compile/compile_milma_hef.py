@@ -85,6 +85,8 @@ def main():
     parser.add_argument("--classes", type=int, default=5, help="Number of classes (5 for Milma)")
     parser.add_argument("--max-calib", type=int, default=64, help="Calibration image count")
     parser.add_argument("--opt-level", type=int, default=1, help="Hailo optimization level (1=fast CPU, 2=GPU)")
+    parser.add_argument("--nms-score-th", type=float, default=0.20, help="HEF built-in NMS score threshold (runtime slider filters above this)")
+    parser.add_argument("--nms-iou-th", type=float, default=0.48, help="HEF built-in NMS IoU threshold (0.48 balances tight 22-pouch recall and zero double-boxes)")
     args = parser.parse_args()
 
     from hailo_sdk_client import ClientRunner
@@ -119,8 +121,8 @@ def main():
 
     nms_json_path = "milma_nms.json"
     nms_cfg = {
-        "nms_scores_th": 0.25,
-        "nms_iou_th": 0.45,
+        "nms_scores_th": float(args.nms_score_th),
+        "nms_iou_th": float(args.nms_iou_th),
         "image_dims": [640, 640],
         "max_proposals_per_class": 100,
         "classes": args.classes,

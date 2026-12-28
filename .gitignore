@@ -53,4 +53,6 @@ data/secret.key
 data/email_config.json
 data/pending_email_reports.json
 data/dataset_capture/
+data/kottayam_dataset_*/
+data/finetune_*/
 data/*.tmp
