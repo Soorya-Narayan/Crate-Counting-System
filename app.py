@@ -48,7 +48,6 @@ from remote_access import RemoteAccessMonitor
 from shift_logger import (
     CrateAuditRetryQueue,
     ShiftLogger,
-    latest_daily_reset_boundary,
     next_daily_reset_time,
     parse_daily_reset_time,
     parse_export_range,
@@ -727,6 +726,7 @@ def check_and_apply_daily_shift_reset(now: Optional[datetime] = None) -> Optiona
     Archive the active shift and open a fresh one if the active shift started before
     the most recent scheduled daily reset boundary (default 05:00 AM local time).
     Safe to call repeatedly; never double-rotates for the same day.
+    Setting AUTO_SHIFT_RESET_TIME=off disables both daily rotation and scheduled emails.
     """
     if _AUTO_SHIFT_RESET_HM is None:
         return None
@@ -745,23 +745,41 @@ def check_and_apply_daily_shift_reset(now: Optional[datetime] = None) -> Optiona
         new_shift = _rotate_to_new_shift_locked(
             notes=f"Auto-rotated at daily {h:02d}:{m:02d} schedule"
         )
-        boundary_dt = latest_daily_reset_boundary(ref_now, hour=h, minute=m)
-        daily_email_reporter.enqueue_daily_report(
-            boundary_dt=boundary_dt,
-            expected_pouches=expected_pouches_per_crate,
-        )
         logger.info(
             f"Daily {h:02d}:{m:02d} auto-shift rollover: closed {old_code} -> started {new_shift['shift_code']}"
         )
         return new_shift
 
 
+def check_and_enqueue_daily_reports(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """
+    Queue any completed, unhandled operational days (up to 14 days back), independent
+    of whether a shift rotation occurred (so a manual shift reset just after 05:00
+    never loses the daily report). Disabled when AUTO_SHIFT_RESET_TIME=off.
+    """
+    if _AUTO_SHIFT_RESET_HM is None:
+        return []
+    h, m = _AUTO_SHIFT_RESET_HM
+    return daily_email_reporter.enqueue_missing_daily_reports(
+        now=now,
+        reset_hour=h,
+        reset_minute=m,
+        expected_pouches=expected_pouches_per_crate,
+    )
+
+
+def run_daily_rollover_pass(now: Optional[datetime] = None) -> None:
+    """Run one daily shift-rollover, report-queueing, and pending-email delivery pass."""
+    check_and_apply_daily_shift_reset(now=now)
+    check_and_enqueue_daily_reports(now=now)
+    daily_email_reporter.process_pending(now_dt=now)
+
+
 def daily_shift_rollover_worker() -> None:
     """Background scheduler checking every 15s for the daily 05:00 AM shift rollover & email delivery."""
-    # Catch missed 05:00 AM rollover immediately on boot (e.g. Pi was powered off overnight)
+    # Catch missed 05:00 AM rollover & reports immediately on boot (e.g. Pi was powered off overnight)
     try:
-        check_and_apply_daily_shift_reset()
-        daily_email_reporter.process_pending()
+        run_daily_rollover_pass()
     except Exception as e:
         logger.warning(f"Startup daily shift rollover check error: {e}")
 
@@ -769,8 +787,7 @@ def daily_shift_rollover_worker() -> None:
         if _shutdown_event.wait(timeout=15.0):
             break
         try:
-            check_and_apply_daily_shift_reset()
-            daily_email_reporter.process_pending()
+            run_daily_rollover_pass()
         except Exception as e:
             logger.warning(f"daily_shift_rollover_worker loop error: {e}")
 
@@ -2640,10 +2657,17 @@ def export_shift_pdf():
     return res
 
 
+@app.route('/api/email/status', methods=['GET'])
+@require_supervisor
+def get_email_admin_status():
+    """Full daily report emailer configuration & queue details (Supervisor PIN required)."""
+    return jsonify(daily_email_reporter.get_admin_status())
+
+
 @app.route('/api/email/send_test', methods=['POST'])
 @require_supervisor
 def send_test_report_email():
-    """Send an immediate test/on-demand production report email to configured Milma supervisors."""
+    """Send an immediate test/on-demand production report email (explicit recipients required for tests)."""
     data = request.json or {}
     now_dt = datetime.now()
     try:

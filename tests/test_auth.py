@@ -358,12 +358,13 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             ("POST", "/api/reset_tripwire", {}),
             ("POST", "/api/shift/new", {}),
             ("POST", "/api/shift/reset_all", {}),
+            ("GET", "/api/email/status", None),
             ("POST", "/api/email/send_test", {}),
             ("POST", "/api/dataset/start", {"target_count": 10}),
             ("POST", "/api/dataset/stop", {}),
             ("POST", "/api/dataset/cleanup", {}),
         ]
-        self.assertEqual(len(protected_routes), 23)
+        self.assertEqual(len(protected_routes), 24)
 
         # 1. Before PIN is configured: every protected route returns 403 PIN_NOT_CONFIGURED
         for method, path, body in protected_routes:
@@ -497,6 +498,65 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
         # Inverted range returns HTTP 400
         r_bad = self.client.get("/api/shift/export.csv?start=2026-12-28T10:00&end=2026-12-24T10:00")
         self.assertEqual(r_bad.status_code, 400)
+
+    def test_status_contains_no_email_addresses_and_send_test_rejects_invalid_override(self):
+        """Issues 4 & 5: /api/status leaks zero email addresses; /api/email/status requires PIN; invalid override -> 400 & no send."""
+        import json
+        import email_reporter as er
+
+        er.save_email_config(
+            {
+                "enabled": True,
+                "smtp_host": "smtp.secret.example",
+                "smtp_port": 587,
+                "smtp_user": "sender@example.com",
+                "smtp_password": "pw",
+                "from_addr": "sender@example.com",
+                "recipients": ["manager1@example.com", "manager2@example.com"],
+            },
+            config_path=self.app_mod.daily_email_reporter.config_path,
+        )
+
+        # Unauthenticated GET /api/status must contain NO email addresses or SMTP host
+        st = self.client.get("/api/status").get_json()
+        raw_status = json.dumps(st)
+        self.assertNotIn("@", raw_status)
+        self.assertNotIn("manager1", raw_status)
+        self.assertNotIn("smtp.secret.example", raw_status)
+        self.assertEqual(
+            set(st["daily_email"].keys()),
+            {"enabled", "configured", "pending_count", "recipient_count", "last_sent_date", "last_sent_at", "has_error"},
+        )
+        self.assertEqual(st["daily_email"]["recipient_count"], 2)
+
+        # Unlock supervisor session -> GET /api/email/status returns full details
+        self.app_mod.auth_manager.set_pin("246810")
+        self.assertEqual(
+            self.client.post("/api/auth/unlock", json={"pin": "246810"}, headers=CSRF_HEADERS).status_code,
+            200,
+        )
+        adm = self.client.get("/api/email/status", headers=CSRF_HEADERS)
+        self.assertEqual(adm.status_code, 200)
+        adm_json = adm.get_json()
+        self.assertEqual(adm_json["recipients"], ["manager1@example.com", "manager2@example.com"])
+        self.assertEqual(adm_json["smtp_host"], "smtp.secret.example")
+
+        # Invalid or missing recipients on /api/email/send_test -> HTTP 400 and smtp_sender NEVER called
+        sent = []
+        orig_sender = self.app_mod.daily_email_reporter._smtp_sender
+        self.app_mod.daily_email_reporter._smtp_sender = lambda msg, cfg: sent.append(msg)
+        try:
+            for payload in (
+                {},
+                {"recipients": []},
+                {"recipients": ["not-an-email"]},
+                {"recipients": ["ok@example.com", "bad-typo"]},
+            ):
+                r = self.client.post("/api/email/send_test", json=payload, headers=CSRF_HEADERS)
+                self.assertEqual(r.status_code, 400, f"Expected 400 for payload {payload!r}")
+            self.assertEqual(len(sent), 0)
+        finally:
+            self.app_mod.daily_email_reporter._smtp_sender = orig_sender
 
 
 if __name__ == "__main__":

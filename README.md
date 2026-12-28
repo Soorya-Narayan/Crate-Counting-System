@@ -210,6 +210,17 @@ python milma_counter.py --demo
   sudo python3 app.py --set-pin
   ```
   The PIN hash (`data/auth.json`) and session signing key (`data/secret.key`) are stored with `0600` permissions owned by the service user and are reloaded automatically without restarting `milma-vision.service`.
+- **Daily 05:00 AM Shift Rollover & Automated Report Emails:**
+  - By default (`AUTO_SHIFT_RESET_TIME=05:00`), Vision rotates to a fresh shift once per day at **05:00 local time** and queues the completed 24-hour operational day's report (`05:00:00 → 04:59:59`, HTML + plain-text KPI summary + branded PDF + CSV / `.csv.gz` if >15 MB).
+  - Report queueing runs independently of shift rotation, so a manual shift reset just after `05:00` still queues the day's report once without double-rotating. Setting `AUTO_SHIFT_RESET_TIME=off` disables **both** automatic shift rotation and scheduled daily report emails.
+  - **Setup:** No recipient addresses or SMTP credentials are hardcoded in the repository. Configure SMTP and recipients directly on the Pi with:
+    ```bash
+    python3 app.py --setup-email
+    ```
+    This writes gitignored `data/email_config.json` (`chmod 600`) and takes effect on the next 15-second worker pass without restarting the service. Environment variable overrides (`VISION_SMTP_HOST`, `VISION_SMTP_PORT`, `VISION_SMTP_SSL`, `VISION_SMTP_USER`, `VISION_SMTP_PASSWORD`, `VISION_SMTP_FROM`, `VISION_REPORT_RECIPIENTS`) are also supported. Unauthenticated `GET /api/status` exposes only aggregate health (`enabled`, `configured`, `pending_count`, `recipient_count`, `last_sent_date`, `last_sent_at`, `has_error`); full SMTP/recipient details require a supervisor session at `GET /api/email/status`, and `POST /api/email/send_test` requires an explicit validated `recipients` list.
+  - **Retry & Power-Off Catch-Up:** Queued reports persist atomically (`fsync`) in `data/pending_email_reports.json`. Failed deliveries back off exponentially from **5 min → 60 min** and are never dropped by attempt count; jobs expire only when their `report_date` is more than **14 days** old. If SMTP is unconfigured or disabled, jobs stay queued with `attempts=0` and send automatically once configured. After a multi-day power-off, every missed completed day (up to 14 days back) is evaluated: empty older missed days are skipped, while the most recent completed day is always queued.
+- **Background Dataset Capture (Model Fine-Tuning):**
+  - Supervisor-authenticated endpoints (`POST /api/dataset/start`, `POST /api/dataset/stop`, `POST /api/dataset/cleanup`) capture clean, WB-corrected crate frames and matching YOLO `.txt` pre-labels into gitignored `data/dataset_capture/` on a bounded background thread (zero FPS impact, auto-stops at `target_count`, default 250). Call `POST /api/dataset/cleanup` after downloading frames to reclaim SD card space.
 
 ---
 

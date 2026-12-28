@@ -548,6 +548,15 @@ class ShiftLogger:
                 seen_codes.append(sc)
         return crates, seen_codes
 
+    def count_crates_in_range(self, start_ts: str, end_ts: str) -> int:
+        """Fast count of audited crates inside [start_ts, end_ts] (inclusive)."""
+        with self._lock, self._db() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM crate_audits WHERE timestamp >= ? AND timestamp <= ?",
+                (start_ts, end_ts),
+            ).fetchone()
+            return int(row[0]) if row else 0
+
     def export_shift_csv(
         self,
         shift_id: Optional[int] = None,

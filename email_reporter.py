@@ -5,10 +5,11 @@ Automated Daily 05:00 AM Shift Report Emailer (SMTP + Persisted Retry Queue)
 Developed by: Goose Industrial Solutions Pvt Ltd | Powered by MEXai
 Client: Milma Kottayam Dairy
 
-Generates the previous 24-hour operational day's production audit report
+Generates each completed 24-hour operational day's production audit report
 (05:00 AM -> 04:59:59 AM), attaches the branded PDF and full CSV (gzipped only
 if >15 MB), and delivers it via SMTP (STARTTLS or SSL) with a power-cut-safe
-persisted retry queue so temporary plant internet drops never lose a report.
+persisted retry queue, exponential backoff (5 min -> 60 min), 14-day expiration,
+and multi-day power-off catch-up.
 """
 
 from __future__ import annotations
@@ -18,26 +19,28 @@ import gzip
 import json
 import logging
 import os
+import re
 import smtplib
 import ssl
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
+
+from shift_logger import latest_daily_reset_boundary
 
 logger = logging.getLogger("EmailReporter")
-
-DEFAULT_REPORT_RECIPIENTS: List[str] = [
-    "ercmpukdprod@milma.com",
-    "ercmpukdplant@milma.com",
-    "ercmpukddm@milma.com",
-    "surya@goosesolutions.in",
-]
 
 DEFAULT_EMAIL_CONFIG_PATH = os.environ.get("VISION_EMAIL_CONFIG_PATH", "data/email_config.json")
 DEFAULT_EMAIL_QUEUE_PATH = os.environ.get("VISION_EMAIL_QUEUE_PATH", "data/pending_email_reports.json")
 MAX_RAW_CSV_ATTACHMENT_BYTES = 15 * 1024 * 1024  # 15 MB raw ceiling before gzip
+DEFAULT_MAX_AGE_DAYS = 14
+DEFAULT_RETRY_INTERVAL_S = 300.0        # 5 minutes initial backoff
+DEFAULT_MAX_RETRY_INTERVAL_S = 3600.0   # 60 minutes maximum backoff
+_MAX_TRACKED_DATES = 90
+
+_EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]{2,}$")
 
 
 def _atomic_write_json(path: str, payload: Any, mode: Optional[int] = None) -> None:
@@ -57,23 +60,60 @@ def _atomic_write_json(path: str, payload: Any, mode: Optional[int] = None) -> N
     os.replace(tmp_path, path)
 
 
-def _normalize_recipients(raw: Any) -> List[str]:
+def is_valid_email_address(addr: str) -> bool:
+    return bool(isinstance(addr, str) and _EMAIL_RE.match(addr.strip()))
+
+
+def parse_and_validate_recipients(raw: Any) -> List[str]:
+    """
+    Strictly parse and validate recipient email addresses.
+    Accepts a comma/semicolon-separated string or a sequence of strings.
+    Raises ValueError if empty or if ANY address is invalid (never falls back).
+    """
     if raw is None:
-        return list(DEFAULT_REPORT_RECIPIENTS)
+        raise ValueError("Recipients must be provided (at least one valid email address).")
     if isinstance(raw, str):
-        items = [x.strip() for x in raw.replace(";", ",").split(",")]
+        tokens = [x.strip() for x in raw.replace(";", ",").split(",")]
+        # Reject trailing/empty tokens if input had non-whitespace text like "a@b.com, "
+        items = [t for t in tokens if t]
     elif isinstance(raw, (list, tuple, set)):
-        items = [str(x).strip() for x in raw]
+        items = []
+        for x in raw:
+            if not isinstance(x, str):
+                raise ValueError(f"Invalid recipient email address: {x!r}")
+            s = x.strip()
+            if not s:
+                raise ValueError("Recipient list contains an empty address.")
+            items.append(s)
     else:
-        return list(DEFAULT_REPORT_RECIPIENTS)
-    cleaned = [x for x in items if x and "@" in x]
-    return cleaned or list(DEFAULT_REPORT_RECIPIENTS)
+        raise ValueError("Recipients must be a list of email addresses or comma-separated string.")
+
+    if not items:
+        raise ValueError("At least one valid recipient email address is required.")
+
+    invalid = [x for x in items if not is_valid_email_address(x)]
+    if invalid:
+        raise ValueError(f"Invalid recipient email address(es): {', '.join(invalid)}")
+
+    deduped: List[str] = []
+    seen = set()
+    for addr in items:
+        key = addr.lower()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(addr)
+    return deduped
 
 
-def load_email_config(config_path: str = DEFAULT_EMAIL_CONFIG_PATH) -> Dict[str, Any]:
+def load_email_config(
+    config_path: str = DEFAULT_EMAIL_CONFIG_PATH,
+    *,
+    warn_on_missing_recipients: bool = True,
+) -> Dict[str, Any]:
     """
     Load SMTP configuration from `data/email_config.json` with environment variable overrides.
-    Never ships default credentials.
+    Never ships default credentials or hardcoded recipient addresses.
+    If no valid recipients are configured, treats email as not configured and logs a warning.
     """
     file_cfg: Dict[str, Any] = {}
     if config_path and os.path.exists(config_path):
@@ -113,7 +153,22 @@ def load_email_config(config_path: str = DEFAULT_EMAIL_CONFIG_PATH) -> Dict[str,
     recipients_src = os.environ.get("VISION_REPORT_RECIPIENTS")
     if recipients_src is None:
         recipients_src = file_cfg.get("recipients")
-    recipients = _normalize_recipients(recipients_src)
+
+    recipients: List[str] = []
+    if recipients_src is not None and recipients_src != "" and recipients_src != []:
+        try:
+            recipients = parse_and_validate_recipients(recipients_src)
+        except ValueError as e:
+            if warn_on_missing_recipients:
+                logger.warning(
+                    f"Invalid email recipients configuration ({e}) — treating email as not configured."
+                )
+            recipients = []
+    elif warn_on_missing_recipients:
+        logger.warning(
+            "Daily report emailer has no recipients configured — set recipients in "
+            f"{config_path} (via `python app.py --setup-email`) or VISION_REPORT_RECIPIENTS."
+        )
 
     enabled = bool(file_cfg.get("enabled", True))
     configured = bool(smtp_host and from_addr and recipients and (smtp_password or not smtp_user))
@@ -137,6 +192,7 @@ def save_email_config(
     chown_uid: Optional[int] = None,
     chown_gid: Optional[int] = None,
 ) -> Dict[str, Any]:
+    recipients = parse_and_validate_recipients(config.get("recipients"))
     payload = {
         "enabled": bool(config.get("enabled", True)),
         "smtp_host": str(config.get("smtp_host", "")).strip(),
@@ -145,7 +201,7 @@ def save_email_config(
         "smtp_user": str(config.get("smtp_user", "")).strip(),
         "smtp_password": str(config.get("smtp_password", "")),
         "from_addr": str(config.get("from_addr") or config.get("smtp_user") or "").strip(),
-        "recipients": _normalize_recipients(config.get("recipients")),
+        "recipients": recipients,
         "updated_at": datetime.now().isoformat(timespec="seconds"),
     }
     _atomic_write_json(config_path, payload, mode=0o600)
@@ -304,11 +360,23 @@ def send_smtp_message(
             server.send_message(msg)
 
 
+def _parse_iso_date(value: Optional[str]) -> Optional[date]:
+    if not value:
+        return None
+    try:
+        return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
 class DailyEmailReporter:
     """
-    Persisted, idempotent daily 05:00 AM report emailer with automatic retry queue.
-    Re-reads `data/email_config.json` on each send so credentials updated via
-    `python app.py --setup-email` take effect immediately without restarting Vision.
+    Persisted, idempotent daily 05:00 AM report emailer with:
+      - Exponential backoff retries (5 min doubling up to 60 min)
+      - Age-based expiration (default 14 days; never drops on attempt count)
+      - Independent per-job retry scheduling (one failing job never blocks others)
+      - Multi-day power-off catch-up (skips empty missed days; always queues latest day)
+      - Hot-reloading of `data/email_config.json` without restarting Vision
     """
 
     def __init__(
@@ -317,20 +385,26 @@ class DailyEmailReporter:
         config_path: str = DEFAULT_EMAIL_CONFIG_PATH,
         queue_path: str = DEFAULT_EMAIL_QUEUE_PATH,
         logo_paths: Optional[Dict[str, str]] = None,
-        retry_interval_s: float = 300.0,
-        max_attempts: int = 24,
+        retry_interval_s: float = DEFAULT_RETRY_INTERVAL_S,
+        max_retry_interval_s: float = DEFAULT_MAX_RETRY_INTERVAL_S,
+        max_age_days: int = DEFAULT_MAX_AGE_DAYS,
         smtp_sender=send_smtp_message,
     ) -> None:
         self.shift_logger = shift_logger
         self.config_path = config_path
         self.queue_path = queue_path
         self.logo_paths = dict(logo_paths or {})
-        self.retry_interval_s = float(retry_interval_s)
-        self.max_attempts = max(1, int(max_attempts))
+        self.retry_interval_s = max(1.0, float(retry_interval_s))
+        self.max_retry_interval_s = max(self.retry_interval_s, float(max_retry_interval_s))
+        self.max_age_days = max(1, int(max_age_days))
         self._smtp_sender = smtp_sender
         self._lock = threading.Lock()
+        self._warned_no_recipients = False
         self._state: Dict[str, Any] = {
             "pending": [],
+            "sent_dates": [],
+            "handled_dates": [],
+            "last_handled_date": None,
             "last_sent_date": None,
             "last_sent_at": None,
             "last_error": "",
@@ -344,38 +418,115 @@ class DailyEmailReporter:
         try:
             with open(self.queue_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict):
-                self._state["pending"] = list(data.get("pending") or [])
-                self._state["last_sent_date"] = data.get("last_sent_date")
-                self._state["last_sent_at"] = data.get("last_sent_at")
-                self._state["last_error"] = str(data.get("last_error") or "")
-                self._state["last_error_at"] = data.get("last_error_at")
+            if not isinstance(data, dict):
+                return
+            pending = [dict(j) for j in (data.get("pending") or []) if isinstance(j, dict)]
+            last_sent_date = data.get("last_sent_date")
+
+            sent_set = {str(d) for d in (data.get("sent_dates") or []) if d}
+            if last_sent_date:
+                sent_set.add(str(last_sent_date))
+
+            handled_set = {str(d) for d in (data.get("handled_dates") or []) if d}
+            handled_set.update(sent_set)
+            for j in pending:
+                if j.get("report_date"):
+                    handled_set.add(str(j["report_date"]))
+
+            last_handled_date = data.get("last_handled_date")
+            if not last_handled_date and handled_set:
+                last_handled_date = max(handled_set)
+
+            self._state["pending"] = pending
+            self._state["sent_dates"] = sorted(sent_set)[-_MAX_TRACKED_DATES:]
+            self._state["handled_dates"] = sorted(handled_set)[-_MAX_TRACKED_DATES:]
+            self._state["last_handled_date"] = last_handled_date
+            self._state["last_sent_date"] = last_sent_date
+            self._state["last_sent_at"] = data.get("last_sent_at")
+            self._state["last_error"] = str(data.get("last_error") or "")
+            self._state["last_error_at"] = data.get("last_error_at")
         except Exception as e:
             logger.warning(f"Could not load email queue state {self.queue_path}: {e}")
 
     def _persist_state_locked(self) -> None:
         if not self.queue_path:
             return
+        # Keep tracked date lists bounded
+        self._state["sent_dates"] = sorted(set(self._state["sent_dates"]))[-_MAX_TRACKED_DATES:]
+        self._state["handled_dates"] = sorted(set(self._state["handled_dates"]))[-_MAX_TRACKED_DATES:]
         try:
             _atomic_write_json(self.queue_path, self._state, mode=0o600)
         except Exception as e:
             logger.error(f"Failed persisting email queue state: {e}")
 
+    def _load_cfg_for_runtime(self) -> Dict[str, Any]:
+        # Log missing-recipients warning once per unconfigured streak rather than every 15s
+        cfg = load_email_config(self.config_path, warn_on_missing_recipients=False)
+        if not cfg["recipients"]:
+            if not self._warned_no_recipients:
+                logger.warning(
+                    "Daily report emailer has no recipients configured — set recipients in "
+                    f"{self.config_path} (via `python app.py --setup-email`) or VISION_REPORT_RECIPIENTS."
+                )
+                self._warned_no_recipients = True
+        else:
+            self._warned_no_recipients = False
+        return cfg
+
     def get_public_status(self) -> Dict[str, Any]:
-        cfg = load_email_config(self.config_path)
+        """Unauthenticated summary for /api/status — never exposes addresses, hosts, or raw SMTP errors."""
+        cfg = self._load_cfg_for_runtime()
+        with self._lock:
+            return {
+                "enabled": cfg["enabled"],
+                "configured": cfg["configured"],
+                "pending_count": len(self._state["pending"]),
+                "recipient_count": len(cfg["recipients"]),
+                "last_sent_date": self._state["last_sent_date"],
+                "last_sent_at": self._state["last_sent_at"],
+                "has_error": bool(self._state["last_error"]),
+            }
+
+    def get_admin_status(self) -> Dict[str, Any]:
+        """Full emailer diagnostics for Supervisor-authenticated GET /api/email/status."""
+        cfg = self._load_cfg_for_runtime()
         with self._lock:
             return {
                 "enabled": cfg["enabled"],
                 "configured": cfg["configured"],
                 "smtp_host": cfg["smtp_host"],
+                "smtp_port": cfg["smtp_port"],
+                "use_ssl": cfg["use_ssl"],
                 "from_addr": cfg["from_addr"],
                 "recipients": list(cfg["recipients"]),
+                "recipient_count": len(cfg["recipients"]),
                 "pending_count": len(self._state["pending"]),
+                "pending_dates": [j.get("report_date") for j in self._state["pending"]],
                 "last_sent_date": self._state["last_sent_date"],
                 "last_sent_at": self._state["last_sent_at"],
+                "last_handled_date": self._state["last_handled_date"],
+                "has_error": bool(self._state["last_error"]),
                 "last_error": self._state["last_error"],
                 "last_error_at": self._state["last_error_at"],
             }
+
+    def _record_handled_date_locked(self, report_date: str) -> None:
+        if report_date not in self._state["handled_dates"]:
+            self._state["handled_dates"].append(report_date)
+        cur = self._state.get("last_handled_date")
+        if cur is None or report_date > cur:
+            self._state["last_handled_date"] = report_date
+
+    def _is_date_already_handled_locked(self, report_date: str) -> bool:
+        if report_date in self._state["handled_dates"]:
+            return True
+        if report_date in self._state["sent_dates"]:
+            return True
+        if self._state.get("last_sent_date") == report_date:
+            return True
+        if any(j.get("report_date") == report_date for j in self._state["pending"]):
+            return True
+        return False
 
     def enqueue_daily_report(
         self,
@@ -393,9 +544,7 @@ class DailyEmailReporter:
         report_date = start_dt.strftime("%Y-%m-%d")
 
         with self._lock:
-            if self._state.get("last_sent_date") == report_date:
-                return None
-            if any(j.get("report_date") == report_date for j in self._state["pending"]):
+            if self._is_date_already_handled_locked(report_date):
                 return None
 
             job = {
@@ -408,12 +557,106 @@ class DailyEmailReporter:
                 "queued_at": datetime.now().isoformat(timespec="seconds"),
             }
             self._state["pending"].append(job)
+            self._record_handled_date_locked(report_date)
             self._persist_state_locked()
             logger.info(
-                f"Queued daily 05:00 report email for operational date {report_date} "
+                f"Queued daily report email for operational date {report_date} "
                 f"({job['start_ts']} -> {job['end_ts']})"
             )
             return dict(job)
+
+    def enqueue_missing_daily_reports(
+        self,
+        *,
+        now: Optional[datetime] = None,
+        reset_hour: int = 5,
+        reset_minute: int = 0,
+        expected_pouches: int = 22,
+    ) -> List[Dict[str, Any]]:
+        """
+        Queue every completed operational day (reset_hour:reset_minute -> next day - 1s)
+        since the last handled day, up to `max_age_days` (default 14) back:
+          - On first run with no prior state (`last_handled_date` and `last_sent_date` both None),
+            evaluates ONLY the latest completed day so historical DB rows are never spammed.
+          - Skips older missed days with 0 crates, but ALWAYS queues the most recent
+            completed day even if it had 0 crates.
+          - Persists every evaluated/queued date in `handled_dates` so restarts never duplicate.
+        """
+        ref_now = now or datetime.now()
+        latest_boundary = latest_daily_reset_boundary(ref_now, hour=reset_hour, minute=reset_minute)
+        latest_report_date = (latest_boundary - timedelta(days=1)).date()
+
+        with self._lock:
+            anchor_str = self._state.get("last_handled_date") or self._state.get("last_sent_date")
+            anchor_date = _parse_iso_date(anchor_str)
+
+        if anchor_date is None:
+            candidate_dates = [latest_report_date]
+        else:
+            if anchor_date >= latest_report_date:
+                return []
+            earliest_allowed = ref_now.date() - timedelta(days=self.max_age_days)
+            start_date = max(anchor_date + timedelta(days=1), earliest_allowed)
+            if start_date > latest_report_date:
+                return []
+            candidate_dates = []
+            cur_d = start_date
+            while cur_d <= latest_report_date:
+                candidate_dates.append(cur_d)
+                cur_d += timedelta(days=1)
+
+        queued_jobs: List[Dict[str, Any]] = []
+        changed = False
+
+        for d in candidate_dates:
+            d_str = d.strftime("%Y-%m-%d")
+            day_start_dt = datetime(d.year, d.month, d.day, reset_hour, reset_minute, 0)
+            day_end_dt = day_start_dt + timedelta(days=1) - timedelta(seconds=1)
+            start_ts = day_start_dt.strftime("%Y-%m-%dT%H:%M:%S")
+            end_ts = day_end_dt.strftime("%Y-%m-%dT%H:%M:%S")
+            is_latest = (d == latest_report_date)
+
+            with self._lock:
+                already = self._is_date_already_handled_locked(d_str)
+            if already:
+                continue
+
+            should_queue = is_latest
+            if not is_latest:
+                crate_count = self.shift_logger.count_crates_in_range(start_ts, end_ts)
+                should_queue = crate_count > 0
+
+            with self._lock:
+                if self._is_date_already_handled_locked(d_str):
+                    continue
+                if should_queue:
+                    job = {
+                        "report_date": d_str,
+                        "start_ts": start_ts,
+                        "end_ts": end_ts,
+                        "expected_pouches": int(expected_pouches),
+                        "attempts": 0,
+                        "next_attempt_at": 0.0,
+                        "queued_at": ref_now.isoformat(timespec="seconds"),
+                    }
+                    self._state["pending"].append(job)
+                    queued_jobs.append(dict(job))
+                    logger.info(
+                        f"Queued daily report email for operational date {d_str} "
+                        f"({start_ts} -> {end_ts})"
+                    )
+                else:
+                    logger.info(
+                        f"Skipped empty missed operational date {d_str} (0 crates audited)."
+                    )
+                self._record_handled_date_locked(d_str)
+                changed = True
+
+        if changed:
+            with self._lock:
+                self._persist_state_locked()
+
+        return queued_jobs
 
     def _compute_range_summary(self, start_ts: str, end_ts: str) -> Dict[str, Any]:
         with self.shift_logger._lock, self.shift_logger._db() as conn:
@@ -440,17 +683,38 @@ class DailyEmailReporter:
         report_date: str,
         expected_pouches: int = 22,
         is_test: bool = False,
-        recipients_override: Optional[Sequence[str]] = None,
+        recipients_override: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Generate PDF+CSV for [start_ts, end_ts] and send immediately via SMTP."""
-        cfg = load_email_config(self.config_path)
+        if is_test and recipients_override is None:
+            raise ValueError("Test emails require an explicit 'recipients' list.")
+
+        validated_override: Optional[List[str]] = None
+        if recipients_override is not None:
+            validated_override = parse_and_validate_recipients(recipients_override)
+
+        cfg = self._load_cfg_for_runtime()
         if not cfg["enabled"]:
             raise RuntimeError("Daily report emailer is disabled in email_config.json")
-        if not cfg["configured"]:
-            raise RuntimeError(
-                "SMTP email not configured — run `python app.py --setup-email` on the Pi"
+        if validated_override is not None:
+            # For an explicit override (e.g. test send), SMTP host/from/auth must be configured
+            smtp_ready = bool(
+                cfg["smtp_host"]
+                and cfg["from_addr"]
+                and (cfg["smtp_password"] or not cfg["smtp_user"])
             )
-        recipients = _normalize_recipients(recipients_override) if recipients_override else cfg["recipients"]
+            if not smtp_ready:
+                raise RuntimeError(
+                    "SMTP email not configured — run `python app.py --setup-email` on the Pi"
+                )
+            recipients = validated_override
+        else:
+            if not cfg["configured"]:
+                raise RuntimeError(
+                    "SMTP email not configured — run `python app.py --setup-email` on the Pi"
+                )
+            recipients = cfg["recipients"]
+
         summary = self._compute_range_summary(start_ts, end_ts)
         csv_text = self.shift_logger.export_shift_csv(
             expected_pouches=expected_pouches,
@@ -486,70 +750,155 @@ class DailyEmailReporter:
             "total_pouches": summary["total_pouches"],
         }
 
-    def process_pending(self, now_ts: Optional[float] = None) -> Dict[str, Any]:
-        """Attempt delivery of any due queued daily report emails."""
-        cur_ts = time.time() if now_ts is None else float(now_ts)
+    def _is_job_expired(self, report_date: str, ref_dt: datetime) -> bool:
+        rep_d = _parse_iso_date(report_date)
+        if rep_d is None:
+            return False
+        return (ref_dt.date() - rep_d).days > self.max_age_days
+
+    def _compute_backoff_s(self, attempts: int) -> float:
+        exp = max(0, int(attempts) - 1)
+        return min(self.retry_interval_s * (2 ** exp), self.max_retry_interval_s)
+
+    def process_pending(
+        self,
+        now_ts: Optional[float] = None,
+        now_dt: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """
+        Attempt delivery of ALL due queued daily report emails:
+          - Never drops a job by attempt count; expires jobs strictly when `report_date`
+            is older than `max_age_days` (default 14 days), logging an error.
+          - Uses exponential backoff: 5 min doubling up to 60 min per job.
+          - When SMTP is unconfigured or email is disabled, keeps jobs queued without
+            incrementing attempts or setting long backoffs, so setup takes effect on
+            the very next tick without a restart.
+          - One failing job never blocks other due jobs.
+        """
+        if now_dt is not None and now_ts is None:
+            cur_ts = now_dt.timestamp()
+        else:
+            cur_ts = time.time() if now_ts is None else float(now_ts)
+
+        if now_dt is not None:
+            ref_dt = now_dt
+        elif cur_ts >= 946684800.0:  # >= 2000-01-01 Unix epoch
+            ref_dt = datetime.fromtimestamp(cur_ts)
+        else:
+            ref_dt = datetime.now()
+
+        # 1. Expire jobs whose report_date is older than max_age_days
+        expired_count = 0
         with self._lock:
             if not self._state["pending"]:
-                return {"sent": 0, "remaining": 0}
-            job = dict(self._state["pending"][0])
+                return {"sent": 0, "remaining": 0, "expired": 0}
+            kept: List[Dict[str, Any]] = []
+            for j in self._state["pending"]:
+                rdate = str(j.get("report_date") or "")
+                if self._is_job_expired(rdate, ref_dt):
+                    logger.error(
+                        f"Expiring undelivered daily report email for {rdate}: "
+                        f"older than {self.max_age_days} days (after {j.get('attempts', 0)} attempts)."
+                    )
+                    if rdate:
+                        self._record_handled_date_locked(rdate)
+                    expired_count += 1
+                else:
+                    kept.append(j)
+            if expired_count:
+                self._state["pending"] = kept
+                self._persist_state_locked()
+            if not self._state["pending"]:
+                return {"sent": 0, "remaining": 0, "expired": expired_count}
 
-        if cur_ts < float(job.get("next_attempt_at", 0.0)):
+        # 2. Check config before attempting delivery (keep jobs queued & attempts untouched)
+        cfg = self._load_cfg_for_runtime()
+        if not cfg["enabled"] or not cfg["configured"]:
+            reason = "disabled" if not cfg["enabled"] else "unconfigured"
             with self._lock:
-                return {"sent": 0, "remaining": len(self._state["pending"])}
+                rem = len(self._state["pending"])
+            return {"sent": 0, "remaining": rem, "expired": expired_count, "deferred_reason": reason}
 
-        try:
-            res = self.send_range_report_now(
-                start_ts=job["start_ts"],
-                end_ts=job["end_ts"],
-                report_date=job["report_date"],
-                expected_pouches=int(job.get("expected_pouches", 22)),
-                is_test=False,
-            )
-            with self._lock:
-                self._state["pending"] = [
-                    j for j in self._state["pending"] if j.get("report_date") != job["report_date"]
-                ]
-                self._state["last_sent_date"] = job["report_date"]
-                self._state["last_sent_at"] = datetime.now().isoformat(timespec="seconds")
+        # 3. Snapshot all due jobs and process independently so one failure never blocks others
+        with self._lock:
+            due_jobs = [
+                dict(j)
+                for j in self._state["pending"]
+                if cur_ts >= float(j.get("next_attempt_at", 0.0))
+            ]
+
+        sent_count = 0
+        last_err_str = ""
+        for job in due_jobs:
+            rdate = str(job["report_date"])
+            try:
+                res = self.send_range_report_now(
+                    start_ts=job["start_ts"],
+                    end_ts=job["end_ts"],
+                    report_date=rdate,
+                    expected_pouches=int(job.get("expected_pouches", 22)),
+                    is_test=False,
+                )
+                with self._lock:
+                    self._state["pending"] = [
+                        j for j in self._state["pending"] if j.get("report_date") != rdate
+                    ]
+                    if rdate not in self._state["sent_dates"]:
+                        self._state["sent_dates"].append(rdate)
+                    self._record_handled_date_locked(rdate)
+                    prev_sent = self._state.get("last_sent_date")
+                    if prev_sent is None or rdate >= prev_sent:
+                        self._state["last_sent_date"] = rdate
+                    self._state["last_sent_at"] = ref_dt.isoformat(timespec="seconds")
+                    if not last_err_str and not self._state["pending"]:
+                        self._state["last_error"] = ""
+                        self._state["last_error_at"] = None
+                    self._persist_state_locked()
+                sent_count += 1
+                logger.info(
+                    f"Daily report email sent for {rdate} to {len(res['recipients'])} recipient(s) "
+                    f"({res['total_crates']} crates, {res['total_pouches']} pouches)."
+                )
+            except Exception as e:
+                last_err_str = str(e)
+                with self._lock:
+                    for item in self._state["pending"]:
+                        if item.get("report_date") == rdate:
+                            item["attempts"] = int(item.get("attempts", 0)) + 1
+                            backoff_s = self._compute_backoff_s(item["attempts"])
+                            item["next_attempt_at"] = cur_ts + backoff_s
+                            break
+                    self._state["last_error"] = last_err_str
+                    self._state["last_error_at"] = ref_dt.isoformat(timespec="seconds")
+                    self._persist_state_locked()
+                    rem = len(self._state["pending"])
+                logger.warning(
+                    f"Daily report email for {rdate} deferred ({rem} pending, next retry in "
+                    f"{int(self._compute_backoff_s(job.get('attempts', 0) + 1))}s): {last_err_str}"
+                )
+
+        with self._lock:
+            remaining = len(self._state["pending"])
+            if sent_count > 0 and not last_err_str and remaining == 0:
                 self._state["last_error"] = ""
                 self._state["last_error_at"] = None
                 self._persist_state_locked()
-            logger.info(
-                f"Daily report email sent for {job['report_date']} to "
-                f"{', '.join(res['recipients'])} ({res['total_crates']} crates, {res['total_pouches']} pouches)."
-            )
-            return {"sent": 1, "remaining": len(self._state["pending"])}
-        except Exception as e:
-            err_str = str(e)
-            with self._lock:
-                if self._state["pending"] and self._state["pending"][0].get("report_date") == job["report_date"]:
-                    head = self._state["pending"][0]
-                    head["attempts"] = int(head.get("attempts", 0)) + 1
-                    head["next_attempt_at"] = cur_ts + self.retry_interval_s
-                    if head["attempts"] >= self.max_attempts:
-                        logger.error(
-                            f"Dropping daily email for {job['report_date']} after "
-                            f"{head['attempts']} failed attempts: {err_str}"
-                        )
-                        self._state["pending"].pop(0)
-                self._state["last_error"] = err_str
-                self._state["last_error_at"] = datetime.now().isoformat(timespec="seconds")
-                self._persist_state_locked()
-                rem = len(self._state["pending"])
-            logger.warning(f"Daily report email deferred ({rem} pending): {err_str}")
-            return {"sent": 0, "remaining": rem, "error": err_str}
+
+        out: Dict[str, Any] = {"sent": sent_count, "remaining": remaining, "expired": expired_count}
+        if last_err_str:
+            out["error"] = last_err_str
+        return out
 
 
 def run_setup_email_cli(config_path: str = DEFAULT_EMAIL_CONFIG_PATH) -> int:
     """Interactive CLI wizard: `python app.py --setup-email`."""
     print("\n=== Vision Daily 05:00 AM Report Email Setup ===")
-    existing = load_email_config(config_path)
+    existing = load_email_config(config_path, warn_on_missing_recipients=False)
     def_host = existing["smtp_host"] or "smtp.gmail.com"
     def_port = existing["smtp_port"] or 587
     def_user = existing["smtp_user"] or ""
     def_from = existing["from_addr"] or def_user
-    def_rcpts = ", ".join(existing["recipients"] or DEFAULT_REPORT_RECIPIENTS)
+    def_rcpts = ", ".join(existing["recipients"])
 
     host = input(f"SMTP Host [{def_host}]: ").strip() or def_host
     port_in = input(f"SMTP Port (587=STARTTLS, 465=SSL) [{def_port}]: ").strip()
@@ -560,8 +909,15 @@ def run_setup_email_cli(config_path: str = DEFAULT_EMAIL_CONFIG_PATH) -> int:
     if not password:
         password = existing.get("smtp_password", "")
     from_addr = input(f"From Address [{def_from or user}]: ").strip() or def_from or user
-    rcpts_in = input(f"Recipients [{def_rcpts}]: ").strip() or def_rcpts
-    recipients = _normalize_recipients(rcpts_in)
+
+    while True:
+        prompt = f"Recipients (comma-separated) [{def_rcpts}]: " if def_rcpts else "Recipients (comma-separated): "
+        rcpts_in = input(prompt).strip() or def_rcpts
+        try:
+            recipients = parse_and_validate_recipients(rcpts_in)
+            break
+        except ValueError as e:
+            print(f"  Error: {e} Please re-enter valid recipient email address(es).")
 
     # Match service user ownership if run under sudo
     uid = gid = None
@@ -590,6 +946,6 @@ def run_setup_email_cli(config_path: str = DEFAULT_EMAIL_CONFIG_PATH) -> int:
         chown_gid=gid,
     )
     print(f"Saved SMTP configuration to {config_path} (chmod 600).")
-    print(f"Recipients: {', '.join(recipients)}")
+    print(f"Recipients ({len(recipients)}): {', '.join(recipients)}")
     print("Changes take effect immediately — no service restart required.")
     return 0

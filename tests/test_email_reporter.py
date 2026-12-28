@@ -3,26 +3,38 @@
 Unit tests for Automated Daily 05:00 AM Report Emailer (email_reporter.py).
 
 Covers:
-  - Default Milma Kottayam supervisor recipients and chmod 0600 credential storage
-  - Environment variable overrides (VISION_SMTP_*)
-  - MIME email building (plain-text + HTML KPI summary, PDF attachment, CSV + .csv.gz fallback)
+  - No hardcoded recipients; missing recipients treated as unconfigured with warning
+  - Strict recipient validation (never falls back to real managers on typos)
+  - --setup-email CLI re-prompting on invalid addresses
+  - MIME email building (plain-text + HTML KPI summary, PDF + CSV / .csv.gz)
   - Mocked SMTP STARTTLS (587) and SSL (465) transport
-  - Persisted retry queue across simulated reboots and idempotent report_date deduplication
+  - 3-day SMTP outage with exponential backoff (5m -> 60m) and full recovery
+  - 14-day expiration (never drops by attempt count) and non-blocking parallel jobs
+  - SMTP unconfigured/disabled for 24h (0 attempt increments), then configured -> sends
+  - Power-off Saturday 20:00 -> Monday 06:00 multi-day catch-up (skips empty older days,
+    always queues latest day; first run after upgrade does not email old history)
+  - Restart after queueing and restart after sending -> zero duplicates
+  - Backwards-compatible loading of legacy pending_email_reports.json
+  - Public status omits email addresses/hosts; admin status exposes full details
 """
 
 import gzip
+import json
 import os
 import stat
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import email_reporter as er
 from shift_logger import ShiftLogger
+
+
+TEST_RECIPIENTS = ["supervisor1@example.com", "plantmgr@example.com"]
 
 
 class TestEmailReporter(unittest.TestCase):
@@ -33,75 +45,163 @@ class TestEmailReporter(unittest.TestCase):
         self.queue_path = os.path.join(self.tmpdir.name, "pending_email_reports.json")
         self.sl = ShiftLogger(db_path=self.db_path)
 
-        # Seed two audited crates inside operational day 2026-12-27 (05:00 -> next day 04:59:59)
-        with self.sl._db() as conn:
-            conn.executemany(
-                """
-                INSERT INTO crate_audits
-                    (shift_id, crate_seq, crate_code, timestamp, crate_type,
-                     pouch_count, expected_pouches, fill_status, pouch_green, pouch_orange,
-                     pouch_purple, track_id, confidence, low_confidence)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (self.sl.active_shift_id, 1, "CRATE-0001", "2026-12-27T08:15:00", "crate", 22, 22, "FILLED", 0, 22, 0, 1, 91.2, 0),
-                    (self.sl.active_shift_id, 2, "CRATE-0002", "2026-12-28T03:45:00", "crate", 20, 22, "UNDERFILLED", 20, 0, 0, 2, 87.5, 0),
-                    # Outside window (after 05:00 AM next day) — must be excluded
-                    (self.sl.active_shift_id, 3, "CRATE-0003", "2026-12-28T06:00:00", "crate", 22, 22, "FILLED", 0, 0, 22, 3, 95.0, 0),
-                ],
-            )
-            conn.commit()
-
     def tearDown(self):
         self.tmpdir.cleanup()
 
-    def test_default_recipients_and_secure_config_save_load(self):
-        # Unconfigured by default, but Milma Kottayam recipients are pre-populated
-        cfg = er.load_email_config(self.cfg_path)
-        self.assertFalse(cfg["configured"])
-        self.assertEqual(
-            cfg["recipients"],
-            [
-                "ercmpukdprod@milma.com",
-                "ercmpukdplant@milma.com",
-                "ercmpukddm@milma.com",
-                "surya@goosesolutions.in",
-            ],
-        )
+    def _seed_crates(self, timestamps):
+        with self.sl._db() as conn:
+            for idx, ts in enumerate(timestamps, 1):
+                conn.execute(
+                    """
+                    INSERT INTO crate_audits
+                        (shift_id, crate_seq, crate_code, timestamp, crate_type,
+                         pouch_count, expected_pouches, fill_status, pouch_green, pouch_orange,
+                         pouch_purple, track_id, confidence, low_confidence)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        self.sl.active_shift_id,
+                        idx,
+                        f"CRATE-{idx:04d}",
+                        ts,
+                        "crate",
+                        22,
+                        22,
+                        "FILLED",
+                        0,
+                        22,
+                        0,
+                        idx,
+                        92.0,
+                        0,
+                    ),
+                )
+            conn.commit()
 
+    def _write_valid_config(self, recipients=None, enabled=True):
         er.save_email_config(
             {
-                "smtp_host": "smtp.gmail.com",
+                "enabled": enabled,
+                "smtp_host": "smtp.example.com",
                 "smtp_port": 587,
-                "smtp_user": "vision-alerts@goose.example",
-                "smtp_password": "app-password-16ch",
-                "from_addr": "vision-alerts@goose.example",
+                "smtp_user": "vision@example.com",
+                "smtp_password": "secret-app-password",
+                "from_addr": "vision@example.com",
+                "recipients": recipients if recipients is not None else list(TEST_RECIPIENTS),
             },
             config_path=self.cfg_path,
         )
+
+    def test_no_hardcoded_recipients_and_missing_recipients_warns_and_unconfigured(self):
+        # No hardcoded addresses exist in module defaults; unconfigured by default
+        with self.assertLogs("EmailReporter", level="WARNING") as cm:
+            cfg = er.load_email_config(self.cfg_path)
+        self.assertFalse(cfg["configured"])
+        self.assertEqual(cfg["recipients"], [])
+        self.assertTrue(any("no recipients" in m.lower() for m in cm.output))
+
+        # Even if SMTP host/user/password are set via env, missing recipients -> NOT configured
+        with mock.patch.dict(
+            os.environ,
+            {
+                "VISION_SMTP_HOST": "smtp.example.com",
+                "VISION_SMTP_USER": "vision@example.com",
+                "VISION_SMTP_PASSWORD": "pw",
+            },
+        ):
+            with self.assertLogs("EmailReporter", level="WARNING"):
+                cfg_no_rcpts = er.load_email_config(self.cfg_path)
+            self.assertFalse(cfg_no_rcpts["configured"])
+            self.assertEqual(cfg_no_rcpts["recipients"], [])
+
+        # Save valid config -> chmod 0600 and configured=True
+        self._write_valid_config()
         mode = stat.S_IMODE(os.stat(self.cfg_path).st_mode)
         self.assertEqual(mode, 0o600)
 
         loaded = er.load_email_config(self.cfg_path)
         self.assertTrue(loaded["configured"])
-        self.assertEqual(loaded["smtp_host"], "smtp.gmail.com")
+        self.assertEqual(loaded["smtp_host"], "smtp.example.com")
         self.assertEqual(loaded["smtp_port"], 587)
         self.assertFalse(loaded["use_ssl"])
-        self.assertEqual(loaded["recipients"], er.DEFAULT_REPORT_RECIPIENTS)
+        self.assertEqual(loaded["recipients"], TEST_RECIPIENTS)
 
         # Environment variables override file config
         with mock.patch.dict(
             os.environ,
             {
-                "VISION_SMTP_HOST": "mail.milma.internal",
+                "VISION_SMTP_HOST": "mail.override.example",
                 "VISION_SMTP_PORT": "465",
                 "VISION_SMTP_SSL": "true",
+                "VISION_REPORT_RECIPIENTS": "ops@example.com, qa@example.com",
             },
         ):
             env_cfg = er.load_email_config(self.cfg_path)
-            self.assertEqual(env_cfg["smtp_host"], "mail.milma.internal")
+            self.assertEqual(env_cfg["smtp_host"], "mail.override.example")
             self.assertEqual(env_cfg["smtp_port"], 465)
             self.assertTrue(env_cfg["use_ssl"])
+            self.assertEqual(env_cfg["recipients"], ["ops@example.com", "qa@example.com"])
+
+    def test_recipient_validation_rejects_typos_and_test_requires_explicit_recipients(self):
+        self._write_valid_config()
+        sent = []
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+
+        # is_test=True without explicit recipients -> ValueError, never calls sender
+        with self.assertRaises(ValueError):
+            reporter.send_range_report_now(
+                start_ts="2026-12-27T05:00:00",
+                end_ts="2026-12-28T04:59:59",
+                report_date="2026-12-27",
+                is_test=True,
+                recipients_override=None,
+            )
+
+        # Empty or partially invalid override -> ValueError, never falls back or sends
+        for bad in ([], "", ["not-an-email"], ["valid@example.com", "typo@bad"], ["a@b"]):
+            with self.assertRaises(ValueError, msg=f"Should reject {bad!r}"):
+                reporter.send_range_report_now(
+                    start_ts="2026-12-27T05:00:00",
+                    end_ts="2026-12-28T04:59:59",
+                    report_date="2026-12-27",
+                    is_test=True,
+                    recipients_override=bad,
+                )
+        self.assertEqual(len(sent), 0)
+
+        # Valid explicit override sends ONLY to that override
+        res = reporter.send_range_report_now(
+            start_ts="2026-12-27T05:00:00",
+            end_ts="2026-12-28T04:59:59",
+            report_date="2026-12-27",
+            is_test=True,
+            recipients_override=["tester@example.com"],
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["To"], "tester@example.com")
+
+    def test_setup_email_cli_reprompts_on_invalid_recipients(self):
+        inputs = iter([
+            "smtp.example.com",       # host
+            "587",                    # port
+            "sender@example.com",     # user
+            "sender@example.com",     # from
+            "not-an-email",           # invalid attempt 1
+            "ok@example.com, bad@",   # invalid attempt 2 (contains invalid)
+            "mgr1@example.com, mgr2@example.com",  # valid attempt 3
+        ])
+        with mock.patch("builtins.input", side_effect=lambda _p="": next(inputs)), \
+             mock.patch("getpass.getpass", return_value="pw123"):
+            rc = er.run_setup_email_cli(config_path=self.cfg_path)
+        self.assertEqual(rc, 0)
+        cfg = er.load_email_config(self.cfg_path)
+        self.assertEqual(cfg["recipients"], ["mgr1@example.com", "mgr2@example.com"])
 
     def test_build_daily_report_email_attachments_and_gzip_fallback(self):
         summary = {
@@ -117,8 +217,8 @@ class TestEmailReporter(unittest.TestCase):
             "pouch_purple": 0,
         }
         msg = er.build_daily_report_email(
-            from_addr="vision@goose.example",
-            recipients=er.DEFAULT_REPORT_RECIPIENTS,
+            from_addr="vision@example.com",
+            recipients=TEST_RECIPIENTS,
             report_date="2026-12-27",
             start_ts="2026-12-27T05:00:00",
             end_ts="2026-12-28T04:59:59",
@@ -128,25 +228,19 @@ class TestEmailReporter(unittest.TestCase):
             csv_text="header1,header2\nval1,val2\n",
         )
         self.assertIn("2026-12-27", msg["Subject"])
-        self.assertIn("ercmpukdprod@milma.com", msg["To"])
-        self.assertIn("ercmpukdplant@milma.com", msg["To"])
-        self.assertIn("ercmpukddm@milma.com", msg["To"])
+        self.assertIn("supervisor1@example.com", msg["To"])
+        self.assertIn("plantmgr@example.com", msg["To"])
 
         attachments = list(msg.iter_attachments())
-        filenames = [a.get_filename() for a in attachments]
         self.assertEqual(
-            filenames,
-            [
-                "vision_daily_report_2026-12-27.pdf",
-                "milma_daily_report_2026-12-27.csv",
-            ],
+            [a.get_filename() for a in attachments],
+            ["vision_daily_report_2026-12-27.pdf", "milma_daily_report_2026-12-27.csv"],
         )
 
-        # Oversized CSV falls back to gzip attachment
         with mock.patch.object(er, "MAX_RAW_CSV_ATTACHMENT_BYTES", 10):
             gz_msg = er.build_daily_report_email(
-                from_addr="vision@goose.example",
-                recipients=er.DEFAULT_REPORT_RECIPIENTS,
+                from_addr="vision@example.com",
+                recipients=TEST_RECIPIENTS,
                 report_date="2026-12-27",
                 start_ts="2026-12-27T05:00:00",
                 end_ts="2026-12-28T04:59:59",
@@ -164,8 +258,8 @@ class TestEmailReporter(unittest.TestCase):
 
     def test_send_smtp_message_starttls_and_ssl(self):
         msg = er.build_daily_report_email(
-            from_addr="vision@goose.example",
-            recipients=["ercmpukdprod@milma.com"],
+            from_addr="vision@example.com",
+            recipients=["ops@example.com"],
             report_date="2026-12-27",
             start_ts="2026-12-27T05:00:00",
             end_ts="2026-12-28T04:59:59",
@@ -174,133 +268,332 @@ class TestEmailReporter(unittest.TestCase):
             pdf_bytes=b"%PDF-1.4",
             csv_text="a,b\n",
         )
-
         with mock.patch("smtplib.SMTP") as mock_smtp:
             er.send_smtp_message(
                 msg,
                 {
-                    "smtp_host": "smtp.gmail.com",
+                    "smtp_host": "smtp.example.com",
                     "smtp_port": 587,
                     "use_ssl": False,
-                    "smtp_user": "vision@goose.example",
+                    "smtp_user": "vision@example.com",
                     "smtp_password": "secret",
                 },
             )
             srv = mock_smtp.return_value.__enter__.return_value
             srv.starttls.assert_called_once()
-            srv.login.assert_called_once_with("vision@goose.example", "secret")
+            srv.login.assert_called_once_with("vision@example.com", "secret")
             srv.send_message.assert_called_once_with(msg)
 
         with mock.patch("smtplib.SMTP_SSL") as mock_ssl:
             er.send_smtp_message(
                 msg,
                 {
-                    "smtp_host": "smtp.gmail.com",
+                    "smtp_host": "smtp.example.com",
                     "smtp_port": 465,
                     "use_ssl": True,
-                    "smtp_user": "vision@goose.example",
+                    "smtp_user": "vision@example.com",
                     "smtp_password": "secret",
                 },
             )
             srv = mock_ssl.return_value.__enter__.return_value
-            srv.login.assert_called_once_with("vision@goose.example", "secret")
+            srv.login.assert_called_once_with("vision@example.com", "secret")
             srv.send_message.assert_called_once_with(msg)
 
-    def test_retry_queue_persists_across_reboot_and_is_idempotent(self):
-        er.save_email_config(
-            {
-                "smtp_host": "smtp.gmail.com",
-                "smtp_port": 587,
-                "smtp_user": "vision@goose.example",
-                "smtp_password": "secret",
-                "from_addr": "vision@goose.example",
-            },
-            config_path=self.cfg_path,
-        )
+    def test_three_day_smtp_outage_exponential_backoff_then_recovery_sends_all_once(self):
+        """Issue 1: A 3-day SMTP outage (>72 attempts) drops ZERO reports, backs off 5m->60m, and recovers cleanly."""
+        self._write_valid_config()
+        self._seed_crates([
+            "2026-12-25T10:00:00",
+            "2026-12-26T10:00:00",
+            "2026-12-27T10:00:00",
+        ])
 
-        sent_messages = []
+        online = {"up": False}
+        sent_subjects = []
 
         def flaky_sender(msg, cfg):
-            raise ConnectionError("Plant internet temporarily offline")
+            if not online["up"]:
+                raise ConnectionError("SMTP unreachable")
+            sent_subjects.append(msg["Subject"])
 
-        reporter1 = er.DailyEmailReporter(
+        reporter = er.DailyEmailReporter(
             shift_logger=self.sl,
             config_path=self.cfg_path,
             queue_path=self.queue_path,
             retry_interval_s=300.0,
+            max_retry_interval_s=3600.0,
+            max_age_days=14,
             smtp_sender=flaky_sender,
         )
 
-        # Enqueue 2026-12-27 report at 05:00 AM boundary on 2026-12-28
-        job = reporter1.enqueue_daily_report(
-            boundary_dt=datetime(2026, 12, 28, 5, 0, 0),
-            expected_pouches=22,
-        )
-        self.assertIsNotNone(job)
-        self.assertEqual(job["report_date"], "2026-12-27")
-        self.assertEqual(job["start_ts"], "2026-12-27T05:00:00")
-        self.assertEqual(job["end_ts"], "2026-12-28T04:59:59")
+        # Day 1 (Dec 26 05:00): enqueue Dec 25 report; check backoff schedule 300, 600, 1200, 2400, 3600, 3600
+        t = datetime(2026, 12, 26, 5, 0, 10)
+        reporter.enqueue_missing_daily_reports(now=t)
+        expected_backoffs = [300, 600, 1200, 2400, 3600, 3600]
+        cur = t
+        for exp_delay in expected_backoffs:
+            reporter.process_pending(now_dt=cur)
+            job = reporter._state["pending"][0]
+            actual_delay = round(job["next_attempt_at"] - cur.timestamp())
+            self.assertEqual(actual_delay, exp_delay)
+            cur += timedelta(seconds=exp_delay + 1)
 
-        # Duplicate enqueue for same day is ignored
-        self.assertIsNone(
-            reporter1.enqueue_daily_report(
-                boundary_dt=datetime(2026, 12, 28, 5, 0, 0),
-                expected_pouches=22,
-            )
-        )
+        # Simulate 3 full days offline while Dec 26 and Dec 27 reports also queue up
+        while cur < datetime(2026, 12, 29, 6, 0, 0):
+            reporter.enqueue_missing_daily_reports(now=cur)
+            reporter.process_pending(now_dt=cur)
+            cur += timedelta(minutes=30)
 
-        # First delivery attempt fails -> stays persisted on disk
-        res1 = reporter1.process_pending(now_ts=1000.0)
-        self.assertEqual(res1["sent"], 0)
-        self.assertEqual(res1["remaining"], 1)
-        self.assertIn("offline", reporter1.get_public_status()["last_error"])
+        # After 3 full days offline (Dec 26 05:00 -> Dec 29 06:00, 4 daily rollovers, >70 attempts on Dec 25),
+        # ZERO reports were dropped — all 4 operational days remain queued!
+        self.assertEqual(len(sent_subjects), 0)
+        pending_dates = [j["report_date"] for j in reporter._state["pending"]]
+        self.assertEqual(pending_dates, ["2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28"])
+        self.assertGreater(reporter._state["pending"][0]["attempts"], 30)
 
-        # Simulate Pi reboot: fresh DailyEmailReporter reloads queue from disk
-        def working_sender(msg, cfg):
-            sent_messages.append(msg)
+        # Internet recovers -> jump past max backoff -> all 4 reports delivered exactly once
+        online["up"] = True
+        cur += timedelta(hours=2)
+        res = reporter.process_pending(now_dt=cur)
+        self.assertEqual(res["sent"], 4)
+        self.assertEqual(res["remaining"], 0)
+        self.assertEqual(len(sent_subjects), 4)
+        for d_str in ("2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28"):
+            self.assertTrue(any(d_str in s for s in sent_subjects))
 
-        reporter2 = er.DailyEmailReporter(
+        # Running again sends nothing more
+        res2 = reporter.process_pending(now_dt=cur + timedelta(hours=1))
+        self.assertEqual(res2["sent"], 0)
+        self.assertEqual(len(sent_subjects), 4)
+
+    def test_job_expires_only_after_14_days_and_failing_job_does_not_block_other_jobs(self):
+        """Issue 1: Jobs expire only when report_date > 14 days old; one failing job never blocks others."""
+        self._write_valid_config()
+        sent_dates = []
+
+        def selective_sender(msg, cfg):
+            if "2026-12-26" in msg["Subject"]:
+                raise RuntimeError("Transient error on Dec 26 report")
+            sent_dates.append(msg["Subject"])
+
+        reporter = er.DailyEmailReporter(
             shift_logger=self.sl,
             config_path=self.cfg_path,
             queue_path=self.queue_path,
-            retry_interval_s=300.0,
-            smtp_sender=working_sender,
+            max_age_days=14,
+            smtp_sender=selective_sender,
         )
-        self.assertEqual(reporter2.get_public_status()["pending_count"], 1)
+        reporter.enqueue_daily_report(boundary_dt=datetime(2026, 12, 27, 5, 0, 0))  # 2026-12-26 (fails)
+        reporter.enqueue_daily_report(boundary_dt=datetime(2026, 12, 28, 5, 0, 0))  # 2026-12-27 (succeeds)
 
-        # Too early (within 300s backoff) -> waits
-        res_wait = reporter2.process_pending(now_ts=1100.0)
-        self.assertEqual(res_wait["sent"], 0)
-        self.assertEqual(res_wait["remaining"], 1)
+        # Even though Dec 26 is first in queue and fails, Dec 27 still sends in the SAME pass!
+        res = reporter.process_pending(now_dt=datetime(2026, 12, 28, 5, 1, 0))
+        self.assertEqual(res["sent"], 1)
+        self.assertEqual(res["remaining"], 1)
+        self.assertEqual(len(sent_dates), 1)
+        self.assertIn("2026-12-27", sent_dates[0])
 
-        # After backoff -> sends successfully with 2 crates (42 pouches) and PDF+CSV attachments!
-        res_ok = reporter2.process_pending(now_ts=1305.0)
+        # Day 14 (2027-01-09 -> 14 days after 2026-12-26): NOT expired yet
+        res14 = reporter.process_pending(now_dt=datetime(2027, 1, 9, 12, 0, 0))
+        self.assertEqual(res14["expired"], 0)
+        self.assertEqual(res14["remaining"], 1)
+
+        # Day 15 (2027-01-10 -> 15 days > 14): expires and logs an ERROR
+        with self.assertLogs("EmailReporter", level="ERROR") as cm:
+            res15 = reporter.process_pending(now_dt=datetime(2027, 1, 10, 12, 0, 0))
+        self.assertEqual(res15["expired"], 1)
+        self.assertEqual(res15["remaining"], 0)
+        self.assertTrue(any("2026-12-26" in m and "expiring" in m.lower() for m in cm.output))
+
+    def test_unconfigured_for_24h_keeps_attempts_zero_then_sends_after_setup(self):
+        """Issue 1: Unconfigured SMTP for 24h keeps job queued with attempts=0; sends right after setup without restart."""
+        sent = []
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        t0 = datetime(2026, 12, 28, 5, 0, 10)
+        reporter.enqueue_missing_daily_reports(now=t0)
+        self.assertEqual(len(reporter._state["pending"]), 1)
+
+        # Run worker ticks for 24 hours while SMTP is unconfigured
+        cur = t0
+        for _ in range(48):
+            res = reporter.process_pending(now_dt=cur)
+            self.assertEqual(res["sent"], 0)
+            self.assertEqual(res["remaining"], 1)
+            self.assertEqual(res.get("deferred_reason"), "unconfigured")
+            self.assertEqual(reporter._state["pending"][0]["attempts"], 0)
+            self.assertEqual(reporter._state["pending"][0]["next_attempt_at"], 0.0)
+            cur += timedelta(minutes=30)
+
+        # Also stays untouched when disabled
+        self._write_valid_config(enabled=False)
+        res_dis = reporter.process_pending(now_dt=cur)
+        self.assertEqual(res_dis.get("deferred_reason"), "disabled")
+        self.assertEqual(reporter._state["pending"][0]["attempts"], 0)
+
+        # Operator runs setup (writes enabled email_config.json) -> sends on very next tick without restart!
+        self._write_valid_config(enabled=True)
+        res_ok = reporter.process_pending(now_dt=cur + timedelta(seconds=15))
         self.assertEqual(res_ok["sent"], 1)
         self.assertEqual(res_ok["remaining"], 0)
-        self.assertEqual(len(sent_messages), 1)
-        sent = sent_messages[0]
-        self.assertIn("2026-12-27", sent["Subject"])
-        self.assertIn("ercmpukdprod@milma.com", sent["To"])
-        self.assertIn("ercmpukdplant@milma.com", sent["To"])
-        self.assertIn("ercmpukddm@milma.com", sent["To"])
-        attachments = list(sent.iter_attachments())
-        self.assertEqual(len(attachments), 2)
-        self.assertTrue(attachments[0].get_payload(decode=True).startswith(b"%PDF-"))
-        csv_body = attachments[1].get_payload(decode=True).decode("utf-8")
-        self.assertIn("CRATE-0001", csv_body)
-        self.assertIn("CRATE-0002", csv_body)
-        self.assertNotIn("CRATE-0003", csv_body)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("2026-12-27", sent[0]["Subject"])
 
-        # Status updated and idempotency blocks re-enqueueing 2026-12-27
-        st = reporter2.get_public_status()
-        self.assertEqual(st["last_sent_date"], "2026-12-27")
-        self.assertEqual(st["last_error"], "")
-        self.assertIsNone(
-            reporter2.enqueue_daily_report(
-                boundary_dt=datetime(2026, 12, 28, 5, 0, 0),
-                expected_pouches=22,
-            )
+    def test_power_off_saturday_2000_to_monday_0600_queues_saturday_and_sunday(self):
+        """
+        Issue 2: Power-off Sat 20:00 -> Mon 06:00 queues Saturday (has crates) and Sunday (latest day, even empty),
+        while skipping older empty missed days and NOT spamming old history on first run after upgrade.
+        """
+        self._write_valid_config()
+        # Seed historical crates (Dec 10) + Friday (Dec 25) + Saturday (Dec 26); Sunday (Dec 27) has 0 crates
+        self._seed_crates([
+            "2026-12-10T09:00:00",
+            "2026-12-25T11:00:00",
+            "2026-12-26T14:30:00",
+            "2026-12-26T19:45:00",
+        ])
+
+        sent = []
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
         )
+
+        # Saturday 05:00:10 (first run after upgrade): ONLY queues Friday (2026-12-25), NOT Dec 10!
+        q_sat_am = reporter.enqueue_missing_daily_reports(now=datetime(2026, 12, 26, 5, 0, 10))
+        self.assertEqual([j["report_date"] for j in q_sat_am], ["2026-12-25"])
+        reporter.process_pending(now_dt=datetime(2026, 12, 26, 5, 0, 15))
+        self.assertEqual(len(sent), 1)
+
+        # Pi runs through Saturday 20:00, then powers off until Monday 2026-12-28 06:00!
+        # Simulate reboot by creating a brand-new reporter instance from persisted queue file
+        reporter_after_boot = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        q_mon = reporter_after_boot.enqueue_missing_daily_reports(now=datetime(2026, 12, 28, 6, 0, 0))
+        # Must queue BOTH Saturday (2026-12-26, has 2 crates) AND Sunday (2026-12-27, latest day even with 0 crates)
+        self.assertEqual([j["report_date"] for j in q_mon], ["2026-12-26", "2026-12-27"])
+
+        # Also verify empty older missed days ARE skipped: jump 4 days ahead (Fri Jan 1 06:00) with crates only on Tue Dec 29
+        self._seed_crates(["2026-12-29T10:00:00"])
+        q_later = reporter_after_boot.enqueue_missing_daily_reports(now=datetime(2027, 1, 1, 6, 0, 0))
+        # Dec 28 (0 crates) skipped, Dec 29 (1 crate) queued, Dec 30 (0 crates) skipped, Dec 31 (latest day, 0 crates) queued!
+        self.assertEqual([j["report_date"] for j in q_later], ["2026-12-29", "2026-12-31"])
+
+    def test_restart_after_queueing_and_after_sending_produces_no_duplicates(self):
+        """Issue 2: Persisted handled_dates/sent_dates prevent duplicates across restarts before AND after sending."""
+        self._write_valid_config()
+        self._seed_crates(["2026-12-27T10:00:00"])
+        sent = []
+
+        # 1. Queue on instance 1, then simulate restart BEFORE sending
+        r1 = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        q1 = r1.enqueue_missing_daily_reports(now=datetime(2026, 12, 28, 5, 0, 10))
+        self.assertEqual([j["report_date"] for j in q1], ["2026-12-27"])
+
+        # 2. Restart before send -> instance 2 must NOT re-queue 2026-12-27; sends it once
+        r2 = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        self.assertEqual(r2.enqueue_missing_daily_reports(now=datetime(2026, 12, 28, 5, 1, 0)), [])
+        self.assertEqual(len(r2._state["pending"]), 1)
+        res = r2.process_pending(now_dt=datetime(2026, 12, 28, 5, 1, 5))
+        self.assertEqual(res["sent"], 1)
+        self.assertEqual(len(sent), 1)
+
+        # 3. Restart AFTER sending -> instance 3 must NOT re-queue or re-send 2026-12-27
+        r3 = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        self.assertEqual(r3.enqueue_missing_daily_reports(now=datetime(2026, 12, 28, 8, 0, 0)), [])
+        self.assertEqual(r3.process_pending(now_dt=datetime(2026, 12, 28, 8, 0, 5))["sent"], 0)
+        self.assertEqual(len(sent), 1)
+
+    def test_old_format_queue_file_loads_without_losing_jobs(self):
+        """Issue 2: Legacy pending_email_reports.json (without sent_dates/handled_dates) loads cleanly."""
+        self._write_valid_config()
+        legacy_payload = {
+            "pending": [
+                {
+                    "report_date": "2026-12-27",
+                    "start_ts": "2026-12-27T05:00:00",
+                    "end_ts": "2026-12-28T04:59:59",
+                    "expected_pouches": 22,
+                    "attempts": 3,
+                    "next_attempt_at": 0.0,
+                    "queued_at": "2026-12-28T05:00:05",
+                }
+            ],
+            "last_sent_date": "2026-12-26",
+            "last_sent_at": "2026-12-27T05:00:12",
+            "last_error": "temporary timeout",
+            "last_error_at": "2026-12-28T05:15:00",
+        }
+        with open(self.queue_path, "w", encoding="utf-8") as f:
+            json.dump(legacy_payload, f)
+
+        sent = []
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+            smtp_sender=lambda msg, cfg: sent.append(msg),
+        )
+        self.assertEqual(len(reporter._state["pending"]), 1)
+        self.assertEqual(reporter._state["pending"][0]["report_date"], "2026-12-27")
+        self.assertIn("2026-12-26", reporter._state["sent_dates"])
+        self.assertIn("2026-12-27", reporter._state["handled_dates"])
+        self.assertEqual(reporter._state["last_handled_date"], "2026-12-27")
+
+        # Must NOT duplicate 2026-12-27 on catch-up pass, and delivers the loaded pending job
+        self.assertEqual(reporter.enqueue_missing_daily_reports(now=datetime(2026, 12, 28, 6, 0, 0)), [])
+        res = reporter.process_pending(now_dt=datetime(2026, 12, 28, 6, 0, 5))
+        self.assertEqual(res["sent"], 1)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("2026-12-27", sent[0]["Subject"])
+
+    def test_public_status_hides_pii_and_admin_status_shows_details(self):
+        """Issue 5: get_public_status exposes only safe fields; get_admin_status has full details."""
+        self._write_valid_config()
+        reporter = er.DailyEmailReporter(
+            shift_logger=self.sl,
+            config_path=self.cfg_path,
+            queue_path=self.queue_path,
+        )
+        pub = reporter.get_public_status()
+        self.assertEqual(
+            set(pub.keys()),
+            {"enabled", "configured", "pending_count", "recipient_count", "last_sent_date", "last_sent_at", "has_error"},
+        )
+        self.assertEqual(pub["recipient_count"], 2)
+        self.assertFalse(pub["has_error"])
+        self.assertNotIn("@", json.dumps(pub))
+        self.assertNotIn("smtp.example.com", json.dumps(pub))
+
+        adm = reporter.get_admin_status()
+        self.assertEqual(adm["recipients"], TEST_RECIPIENTS)
+        self.assertEqual(adm["from_addr"], "vision@example.com")
+        self.assertEqual(adm["smtp_host"], "smtp.example.com")
 
 
 if __name__ == "__main__":

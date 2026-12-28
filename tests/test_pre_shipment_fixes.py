@@ -459,22 +459,51 @@ class TestPreShipmentFixes(unittest.TestCase):
                 vision_app.daily_email_reporter = test_emailer
                 vision_app.reconcile_totals_from_db()
 
-                # Before 05:00 today -> no rotation, no email queued
+                # Before 05:00 today -> no rotation; first run after upgrade only evaluates latest completed day (Dec 26)
                 self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 4, 59, 0)))
                 self.assertEqual(test_sl.active_shift_id, 1)
-                self.assertEqual(test_emailer.get_public_status()["pending_count"], 0)
 
-                # At 05:00:01 today -> rotates to shift 2 AND enqueues 2026-12-27 daily report email
+                # At 05:00:01 today -> rotates to shift 2, and separate report pass queues 2026-12-27 once
                 rotated = vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 5, 0, 1))
                 self.assertIsNotNone(rotated)
                 self.assertEqual(rotated["id"], 2)
                 self.assertEqual(test_sl.active_shift_id, 2)
+                queued = vision_app.check_and_enqueue_daily_reports(now=datetime(2026, 12, 28, 5, 0, 1))
+                self.assertEqual([j["report_date"] for j in queued], ["2026-12-27"])
                 self.assertEqual(test_emailer.get_public_status()["pending_count"], 1)
 
                 # Calling again right after (or later same day) -> does NOT double-rotate or double-queue!
                 self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 28, 5, 5, 0)))
+                self.assertEqual(vision_app.check_and_enqueue_daily_reports(now=datetime(2026, 12, 28, 5, 5, 0)), [])
                 self.assertEqual(test_sl.active_shift_id, 2)
                 self.assertEqual(test_emailer.get_public_status()["pending_count"], 1)
+
+                # Issue 3: Manual reset at 05:00:05 followed by worker pass at 05:00:12 still queues the day's report ONCE
+                # and does NOT double-rotate the shift!
+                with test_sl._db() as conn:
+                    conn.execute(
+                        "UPDATE shifts SET started_at = ? WHERE id = ?",
+                        ("2026-12-29T05:00:05", test_sl.active_shift_id),
+                    )
+                    conn.commit()
+                vision_app.reconcile_totals_from_db()
+                before_shift_id = test_sl.active_shift_id
+                vision_app.run_daily_rollover_pass(now=datetime(2026, 12, 29, 5, 0, 12))
+                self.assertEqual(test_sl.active_shift_id, before_shift_id)  # No duplicate rotation
+                pending_dates = [j["report_date"] for j in test_emailer._state["pending"]]
+                self.assertEqual(pending_dates, ["2026-12-27", "2026-12-28"])
+                # Second worker pass at 05:00:27 does not duplicate 2026-12-28
+                vision_app.run_daily_rollover_pass(now=datetime(2026, 12, 29, 5, 0, 27))
+                self.assertEqual([j["report_date"] for j in test_emailer._state["pending"]], ["2026-12-27", "2026-12-28"])
+
+                # AUTO_SHIFT_RESET_TIME=off disables both rotation and report queueing
+                orig_hm = vision_app._AUTO_SHIFT_RESET_HM
+                try:
+                    vision_app._AUTO_SHIFT_RESET_HM = None
+                    self.assertIsNone(vision_app.check_and_apply_daily_shift_reset(now=datetime(2026, 12, 30, 5, 0, 10)))
+                    self.assertEqual(vision_app.check_and_enqueue_daily_reports(now=datetime(2026, 12, 30, 5, 0, 10)), [])
+                finally:
+                    vision_app._AUTO_SHIFT_RESET_HM = orig_hm
 
                 # Verify daily_shift_rollover_worker exits cleanly on _shutdown_event without NameError
                 vision_app._shutdown_event.set()
