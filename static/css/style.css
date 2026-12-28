@@ -1130,6 +1130,48 @@ button, input, select, textarea {
     gap: 8px;
 }
 
+.shift-range-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+}
+
+.range-dt-label {
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+}
+
+.range-dt-input {
+    background: var(--bg-surface-1);
+    color: var(--text-primary);
+    border: 1px solid var(--border-bright);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 0.72rem;
+    color-scheme: dark;
+    outline: none;
+}
+
+.range-dt-input:focus {
+    border-color: var(--goose-azure);
+}
+
+.range-feedback {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--status-warn);
+    margin-left: 4px;
+}
+
 .shift-kpi-strip {
     display: grid;
     grid-template-columns: repeat(6, 1fr);

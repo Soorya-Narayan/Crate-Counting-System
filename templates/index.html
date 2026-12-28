@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Vision | Goose Industrial Solutions Pvt Ltd</title>
     <!-- Fully offline-safe local CSS (system iOS/SF Pro & Linux sans-serif font stack; no external CDN calls) -->
-    <link rel="stylesheet" href="/static/css/style.css?v=2.9">
+    <link rel="stylesheet" href="/static/css/style.css?v=3.0">
 </head>
 <body>
     <!-- Minimalist Industrial Boot / Refresh Splash Screen -->
@@ -329,6 +329,17 @@
                             </div>
                         </div>
 
+                        <div class="shift-range-bar">
+                            <span class="range-dt-label">CUSTOM RANGE</span>
+                            <label class="range-dt-label" for="exportStartInput">FROM</label>
+                            <input type="datetime-local" id="exportStartInput" class="range-dt-input font-mono" aria-label="Report start date and time">
+                            <label class="range-dt-label" for="exportEndInput">TO</label>
+                            <input type="datetime-local" id="exportEndInput" class="range-dt-input font-mono" aria-label="Report end date and time">
+                            <button type="button" id="btnExportRangePdf" class="btn btn-compact btn-export-pdf" title="Download PDF audit report for selected date &amp; time window">Range PDF</button>
+                            <button type="button" id="btnExportRangeCsv" class="btn btn-compact btn-export-csv" title="Download CSV audit report for selected date &amp; time window">Range CSV</button>
+                            <span id="rangeExportFeedback" class="range-feedback hidden" role="status"></span>
+                        </div>
+
                         <div class="shift-kpi-strip">
                             <div class="shift-stat">
                                 <span class="shift-stat-label">SHIFT CRATES</span>
@@ -431,6 +442,6 @@
     </div>
 
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=2.9"></script>
+    <script src="/static/js/dashboard.js?v=3.0"></script>
 </body>
 </html>

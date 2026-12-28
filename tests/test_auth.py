@@ -469,6 +469,20 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
         self.assertEqual(self.client.get("/api/status").get_json()["expected_pouches"], 22)
         self.assertEqual(self.app_mod._load_expected_pouches(), 22)
 
+    def test_date_time_range_export_routes_open_and_validated(self):
+        # Range exports remain accessible without unlocking supervisor session
+        r_csv = self.client.get("/api/shift/export.csv?start=2026-12-24T06:00&end=2026-12-28T23:59")
+        self.assertEqual(r_csv.status_code, 200)
+        self.assertIn(b"DATE/TIME RANGE", r_csv.data)
+
+        r_pdf = self.client.get("/api/shift/export.pdf?start=2026-12-24T06:00&end=2026-12-28T23:59")
+        self.assertEqual(r_pdf.status_code, 200)
+        self.assertTrue(r_pdf.data.startswith(b"%PDF-"))
+
+        # Inverted range returns HTTP 400
+        r_bad = self.client.get("/api/shift/export.csv?start=2026-12-28T10:00&end=2026-12-24T10:00")
+        self.assertEqual(r_bad.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

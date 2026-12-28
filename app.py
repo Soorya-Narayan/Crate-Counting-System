@@ -35,7 +35,7 @@ from auth import PIN_NOT_CONFIGURED_MSG, SupervisorAuthManager, register_auth_ro
 from baumer_camera import BaumerCamera
 from counting import CrateCountingEngine
 from remote_access import RemoteAccessMonitor
-from shift_logger import CrateAuditRetryQueue, ShiftLogger
+from shift_logger import CrateAuditRetryQueue, ShiftLogger, parse_export_range
 from hailo_detector import HailoYOLODetector, is_hailo_available
 from white_balance import (
     BUILTIN_PROFILES,
@@ -2447,18 +2447,29 @@ def get_shift_summary():
 
 @app.route('/api/shift/export.csv')
 def export_shift_csv():
-    """1-Click Crate-Classified CSV export for current shift, specific shift_id, or all shifts."""
+    """1-Click Crate-Classified CSV export for current shift, specific shift_id, all shifts, or date/time range."""
     scope = request.args.get("scope", "single").lower()
     shift_id_raw = request.args.get("shift_id")
     shift_id = int(shift_id_raw) if (shift_id_raw and shift_id_raw.isdigit()) else None
+    try:
+        start_ts, end_ts = parse_export_range(request.args.get("start"), request.args.get("end"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
     csv_data = shift_logger.export_shift_csv(
         shift_id=shift_id,
         scope=scope,
         expected_pouches=expected_pouches_per_crate,
+        start_ts=start_ts,
+        end_ts=end_ts,
     )
     ts = time.strftime("%Y%m%d_%H%M%S")
-    fname = f"milma_all_shifts_{ts}.csv" if scope == "all" else f"milma_crate_audit_{ts}.csv"
+    if start_ts or end_ts:
+        s_tag = (start_ts or "start").replace("-", "").replace(":", "").replace("T", "_")[:13]
+        e_tag = (end_ts or "now").replace("-", "").replace(":", "").replace("T", "_")[:13]
+        fname = f"milma_range_{s_tag}_to_{e_tag}.csv"
+    else:
+        fname = f"milma_all_shifts_{ts}.csv" if scope == "all" else f"milma_crate_audit_{ts}.csv"
     res = Response(csv_data, mimetype='text/csv; charset=utf-8')
     res.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     res.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
@@ -2467,9 +2478,13 @@ def export_shift_csv():
 
 @app.route('/api/shift/export.pdf')
 def export_shift_pdf():
-    """1-Click Branded PDF Crate Audit Report with Goose Industrial Solutions & MEXai logos."""
+    """1-Click Branded PDF Crate Audit Report with Goose Industrial Solutions & MEXai logos (shift or date/time range)."""
     shift_id_raw = request.args.get("shift_id")
     shift_id = int(shift_id_raw) if (shift_id_raw and shift_id_raw.isdigit()) else None
+    try:
+        start_ts, end_ts = parse_export_range(request.args.get("start"), request.args.get("end"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
     pdf_bytes = shift_logger.export_shift_pdf(
         shift_id=shift_id,
@@ -2477,9 +2492,16 @@ def export_shift_pdf():
         mexai_logo_path=os.path.join(app.root_path, "static", "img", "mexai_logo.png"),
         client_logo_path=os.path.join(app.root_path, "static", "img", "milma_client_logo.png"),
         expected_pouches=expected_pouches_per_crate,
+        start_ts=start_ts,
+        end_ts=end_ts,
     )
     ts = time.strftime("%Y%m%d_%H%M%S")
-    fname = f"vision_crate_audit_{ts}.pdf"
+    if start_ts or end_ts:
+        s_tag = (start_ts or "start").replace("-", "").replace(":", "").replace("T", "_")[:13]
+        e_tag = (end_ts or "now").replace("-", "").replace(":", "").replace("T", "_")[:13]
+        fname = f"vision_range_{s_tag}_to_{e_tag}.pdf"
+    else:
+        fname = f"vision_crate_audit_{ts}.pdf"
     res = Response(pdf_bytes, mimetype='application/pdf')
     res.headers['Content-Disposition'] = f'attachment; filename="{fname}"'
     res.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'

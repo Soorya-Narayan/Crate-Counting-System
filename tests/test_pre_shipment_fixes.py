@@ -325,6 +325,79 @@ class TestPreShipmentFixes(unittest.TestCase):
             self.assertIn("CRATE-0001", csv_txt)
             self.assertIn("CRATE-0080", csv_txt)
 
+    def test_date_time_range_export_csv_and_pdf_across_shifts(self):
+        """Date + time range filter spans multiple shifts accurately and validates bounds."""
+        from shift_logger import parse_export_range
+
+        # Bound parsing: date-only, minute precision, seconds, and invalid/inverted
+        self.assertEqual(
+            parse_export_range("2026-12-24", "2026-12-28"),
+            ("2026-12-24T00:00:00", "2026-12-28T23:59:59"),
+        )
+        self.assertEqual(
+            parse_export_range("2026-12-24T08:30", "2026-12-24T14:15"),
+            ("2026-12-24T08:30:00", "2026-12-24T14:15:59"),
+        )
+        with self.assertRaises(ValueError):
+            parse_export_range("2026-12-28T10:00", "2026-12-24T10:00")
+        with self.assertRaises(ValueError):
+            parse_export_range("not-a-date", "2026-12-28")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sl = ShiftLogger(db_path=os.path.join(tmp, "shifts.db"))
+            sid1 = sl.active_shift_id
+            # Insert 2 crates in Shift 1: 08:00 (out of range) and 12:15 (in range)
+            with sl._db() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO crate_audits (
+                        shift_id, crate_seq, crate_code, timestamp, crate_type,
+                        pouch_count, expected_pouches, fill_status,
+                        pouch_green, pouch_orange, pouch_purple,
+                        track_id, confidence, low_confidence
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (sid1, 1, "CRATE-0001", "2026-12-24T08:00:00", "crate", 22, 22, "FILLED", 0, 22, 0, 1, 88.0, 0),
+                        (sid1, 2, "CRATE-0002", "2026-12-24T12:15:30", "crate", 22, 22, "FILLED", 0, 22, 0, 2, 87.0, 0),
+                    ],
+                )
+                conn.commit()
+
+            # Start Shift 2 and add 2 crates: 14:30 (in range) and 19:00 (out of range)
+            sl.start_new_shift()
+            sid2 = sl.active_shift_id
+            with sl._db() as conn:
+                conn.executemany(
+                    """
+                    INSERT INTO crate_audits (
+                        shift_id, crate_seq, crate_code, timestamp, crate_type,
+                        pouch_count, expected_pouches, fill_status,
+                        pouch_green, pouch_orange, pouch_purple,
+                        track_id, confidence, low_confidence
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (sid2, 1, "CRATE-0001", "2026-12-24T14:30:10", "crate", 20, 22, "UNDERFILLED", 20, 0, 0, 3, 86.0, 0),
+                        (sid2, 2, "CRATE-0002", "2026-12-24T19:00:00", "crate", 22, 22, "FILLED", 0, 0, 22, 4, 89.0, 0),
+                    ],
+                )
+                conn.commit()
+
+            start_ts, end_ts = parse_export_range("2026-12-24T10:00", "2026-12-24T15:00")
+            csv_txt = sl.export_shift_csv(start_ts=start_ts, end_ts=end_ts, expected_pouches=22)
+            self.assertIn("DATE/TIME RANGE", csv_txt)
+            self.assertIn("Total Crates Audited,2", csv_txt)
+            self.assertIn("Total Pouches Across Crates,42", csv_txt)
+            self.assertIn("2026-12-24 12:15:30", csv_txt)
+            self.assertIn("2026-12-24 14:30:10", csv_txt)
+            self.assertNotIn("2026-12-24 08:00:00", csv_txt)
+            self.assertNotIn("2026-12-24 19:00:00", csv_txt)
+
+            pdf_bytes = sl.export_shift_pdf(start_ts=start_ts, end_ts=end_ts, expected_pouches=22)
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+            self.assertGreater(len(pdf_bytes), 2000)
+
 
 if __name__ == "__main__":
     unittest.main()

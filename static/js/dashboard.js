@@ -1597,6 +1597,60 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // Custom Date & Time Range Report Export (PDF & CSV)
+    const exportStartInput = document.getElementById('exportStartInput');
+    const exportEndInput = document.getElementById('exportEndInput');
+    const btnExportRangePdf = document.getElementById('btnExportRangePdf');
+    const btnExportRangeCsv = document.getElementById('btnExportRangeCsv');
+    const rangeExportFeedback = document.getElementById('rangeExportFeedback');
+
+    function toLocalDatetimeValue(dt) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    }
+
+    if (exportStartInput && exportEndInput) {
+        const now = new Date();
+        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0);
+        if (!exportStartInput.value) exportStartInput.value = toLocalDatetimeValue(startOfDay);
+        if (!exportEndInput.value) exportEndInput.value = toLocalDatetimeValue(now);
+    }
+
+    function showRangeFeedback(msg) {
+        if (!rangeExportFeedback) return;
+        if (!msg) {
+            rangeExportFeedback.textContent = '';
+            rangeExportFeedback.classList.add('hidden');
+            return;
+        }
+        rangeExportFeedback.textContent = msg;
+        rangeExportFeedback.classList.remove('hidden');
+    }
+
+    function triggerRangeExport(format) {
+        if (!exportStartInput || !exportEndInput) return;
+        const startVal = (exportStartInput.value || '').trim();
+        const endVal = (exportEndInput.value || '').trim();
+        if (!startVal && !endVal) {
+            showRangeFeedback('Select a start and/or end date & time.');
+            return;
+        }
+        if (startVal && endVal && startVal > endVal) {
+            showRangeFeedback('Start date/time must be before End date/time.');
+            return;
+        }
+        showRangeFeedback('');
+        const params = new URLSearchParams();
+        if (startVal) params.set('start', startVal);
+        if (endVal) params.set('end', endVal);
+        const endpoint = format === 'pdf' ? '/api/shift/export.pdf' : '/api/shift/export.csv';
+        lastDownloadAt = performance.now();
+        window.location.href = `${endpoint}?${params.toString()}`;
+    }
+
+    if (btnExportRangePdf) btnExportRangePdf.addEventListener('click', () => triggerRangeExport('pdf'));
+    if (btnExportRangeCsv) btnExportRangeCsv.addEventListener('click', () => triggerRangeExport('csv'));
+
     // Sequential Polling Loop
     let isFetching = false;
     async function pollTelemetryLoop() {

@@ -19,13 +19,47 @@ import os
 import sqlite3
 import threading
 from datetime import datetime
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from counting import classify_crate_fill
 
 logger = logging.getLogger("ShiftLogger")
 
 EXPECTED_POUCHES_DEFAULT = int(os.environ.get("EXPECTED_POUCHES_PER_CRATE", "22"))
+
+
+def _parse_single_bound(raw: Optional[str], is_end: bool) -> Optional[str]:
+    """Parse an ISO date or date+time string into canonical YYYY-MM-DDTHH:MM:SS."""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    s_norm = s.replace(" ", "T")
+    if len(s_norm) == 10:  # YYYY-MM-DD
+        dt = datetime.strptime(s_norm, "%Y-%m-%d")
+        return dt.strftime("%Y-%m-%dT23:59:59" if is_end else "%Y-%m-%dT00:00:00")
+    if len(s_norm) == 16:  # YYYY-MM-DDTHH:MM
+        dt = datetime.strptime(s_norm, "%Y-%m-%dT%H:%M")
+        return dt.strftime("%Y-%m-%dT%H:%M:59" if is_end else "%Y-%m-%dT%H:%M:00")
+    if len(s_norm) == 19:  # YYYY-MM-DDTHH:MM:SS
+        dt = datetime.strptime(s_norm, "%Y-%m-%dT%H:%M:%S")
+        return dt.strftime("%Y-%m-%dT%H:%M:%S")
+    raise ValueError(
+        f"Invalid date/time format '{raw}'. Expected YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]."
+    )
+
+
+def parse_export_range(
+    start_raw: Optional[str],
+    end_raw: Optional[str],
+) -> Tuple[Optional[str], Optional[str]]:
+    """Validate & normalize optional start/end export query parameters."""
+    start_ts = _parse_single_bound(start_raw, is_end=False)
+    end_ts = _parse_single_bound(end_raw, is_end=True)
+    if start_ts and end_ts and start_ts > end_ts:
+        raise ValueError("Start date/time must be earlier than or equal to end date/time.")
+    return start_ts, end_ts
 
 
 class ShiftLogger:
@@ -133,6 +167,8 @@ class ShiftLogger:
                     ON crossing_events(shift_id);
                 CREATE INDEX IF NOT EXISTS idx_crate_audits_shift_id
                     ON crate_audits(shift_id);
+                CREATE INDEX IF NOT EXISTS idx_crate_audits_timestamp
+                    ON crate_audits(timestamp);
                 """
             )
             # Auto-migrate existing DBs without losing shift data (back up first!)
@@ -419,14 +455,54 @@ class ShiftLogger:
             "crate_pouches_sum": total_p,
         }
 
+    @staticmethod
+    def _query_crates_in_range(
+        conn: sqlite3.Connection,
+        start_ts: Optional[str],
+        end_ts: Optional[str],
+        shift_id: Optional[int] = None,
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        clauses = []
+        params: List[Any] = []
+        if shift_id is not None:
+            clauses.append("ca.shift_id = ?")
+            params.append(int(shift_id))
+        if start_ts is not None:
+            clauses.append("ca.timestamp >= ?")
+            params.append(start_ts)
+        if end_ts is not None:
+            clauses.append("ca.timestamp <= ?")
+            params.append(end_ts)
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT ca.*, s.shift_code
+            FROM crate_audits ca
+            LEFT JOIN shifts s ON s.id = ca.shift_id
+            {where_sql}
+            ORDER BY ca.timestamp ASC, ca.id ASC
+            """,
+            params,
+        ).fetchall()
+        crates = [dict(r) for r in rows]
+        seen_codes: List[str] = []
+        for c in crates:
+            sc = c.get("shift_code")
+            if sc and sc not in seen_codes:
+                seen_codes.append(sc)
+        return crates, seen_codes
+
     def export_shift_csv(
         self,
         shift_id: Optional[int] = None,
         scope: str = "single",
         expected_pouches: Optional[int] = None,
+        start_ts: Optional[str] = None,
+        end_ts: Optional[str] = None,
     ) -> str:
         """
         Generate crate-classified Excel-ready CSV report:
+        - start_ts/end_ts set: Date/Time range report across shifts within [start_ts, end_ts]
         - scope='single': Branded header + Shift KPI summary + Crate-by-Crate table (CRATE-0001, ...)
         - scope='all': Summary table of all recorded shifts with Filled/Underfilled/Overfilled breakdowns
         """
@@ -434,6 +510,85 @@ class ShiftLogger:
         writer = csv.writer(buf)
 
         with self._lock, self._db() as conn:
+            if start_ts is not None or end_ts is not None:
+                crates, shift_codes = self._query_crates_in_range(
+                    conn, start_ts=start_ts, end_ts=end_ts, shift_id=shift_id
+                )
+                cs = self._compute_crate_summary(crates)
+                exp_target = int(
+                    expected_pouches
+                    if expected_pouches is not None
+                    else (crates[-1]["expected_pouches"] if crates else EXPECTED_POUCHES_DEFAULT)
+                )
+                green_sum = sum(int(c.get("pouch_green", 0) or 0) for c in crates)
+                orange_sum = sum(int(c.get("pouch_orange", 0) or 0) for c in crates)
+                purple_sum = sum(int(c.get("pouch_purple", 0) or 0) for c in crates)
+
+                writer.writerow(["VISION - DATE/TIME RANGE PRODUCTION & QUALITY AUDIT REPORT"])
+                writer.writerow(["Developed By", "Goose Industrial Solutions Pvt Ltd"])
+                writer.writerow(["Powered By", "MEXai"])
+                writer.writerow(["Plant", "Milma Kottayam Dairy"])
+                writer.writerow(["Period From", (start_ts or "BEGINNING").replace("T", " ")])
+                writer.writerow(["Period To", (end_ts or "NOW").replace("T", " ")])
+                writer.writerow(["Shifts Covered", ", ".join(shift_codes) if shift_codes else "None"])
+                writer.writerow(["Generated At", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
+                writer.writerow([])
+                writer.writerow(["RANGE SUMMARY", "COUNT"])
+                writer.writerow(["Total Crates Audited", cs["total_crates"]])
+                writer.writerow([f"Filled Crates ({exp_target}/{exp_target})", cs["filled"]])
+                writer.writerow([f"Underfilled Crates (<{exp_target})", cs["underfilled"]])
+                writer.writerow([f"Overfilled Crates (>{exp_target})", cs["overfilled"]])
+                writer.writerow([f"Empty Crates (0/{exp_target})", cs["empty"]])
+                writer.writerow(["Low Confidence Crates (<3 frames)", cs["low_confidence"]])
+                writer.writerow(["Total Pouches Across Crates", cs["crate_pouches_sum"]])
+                writer.writerow(["Green Pouches", green_sum])
+                writer.writerow(["Orange Pouches", orange_sum])
+                writer.writerow(["Purple Pouches", purple_sum])
+                writer.writerow([])
+                writer.writerow([
+                    "Crate ID",
+                    "Shift Code",
+                    "Timestamp",
+                    "Crate Type",
+                    "Pouches Counted",
+                    "Expected Pouches",
+                    "Fill Status",
+                    "Green Pouches",
+                    "Orange Pouches",
+                    "Purple Pouches",
+                    "Confidence (%)",
+                    "Low Confidence",
+                    "Summary",
+                ])
+
+                if not crates:
+                    writer.writerow([
+                        "--", "--", "--", "--", 0, exp_target,
+                        "NO CRATES IN RANGE", 0, 0, 0, 0, "NO",
+                        "No crates audited within the selected date/time range",
+                    ])
+                else:
+                    for c in crates:
+                        is_lc = int(c.get("low_confidence", 0) or 0) == 1
+                        lc_note = " [low confidence]" if is_lc else ""
+                        summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({c['fill_status'].lower()}){lc_note}"
+                        writer.writerow([
+                            c["crate_code"],
+                            c.get("shift_code") or "--",
+                            (c["timestamp"] or "").replace("T", " "),
+                            c["crate_type"],
+                            c["pouch_count"],
+                            c["expected_pouches"],
+                            c["fill_status"],
+                            c["pouch_green"],
+                            c["pouch_orange"],
+                            c["pouch_purple"],
+                            c["confidence"],
+                            "YES" if is_lc else "NO",
+                            summary_txt,
+                        ])
+                return buf.getvalue()
+
             if scope == "all":
                 writer.writerow(["VISION - Crate-Wise Production Audit Report (All Shifts)"])
                 writer.writerow(["Developed By", "Goose Industrial Solutions Pvt Ltd"])
@@ -573,6 +728,8 @@ class ShiftLogger:
         client_logo_path: str = "static/img/milma_client_logo.png",
         expected_pouches: Optional[int] = None,
         max_detail_rows: int = PDF_MAX_DETAIL_ROWS,
+        start_ts: Optional[str] = None,
+        end_ts: Optional[str] = None,
     ) -> bytes:
         """
         Generate an executive industrial PDF report classified per crate
@@ -591,24 +748,46 @@ class ShiftLogger:
             TableStyle,
         )
 
+        is_range_mode = (start_ts is not None or end_ts is not None)
         with self._lock, self._db() as conn:
-            target_id = shift_id if shift_id is not None else self.active_shift_id
-            shift = conn.execute("SELECT * FROM shifts WHERE id = ?", (target_id,)).fetchone()
-            crates = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq ASC",
-                    (target_id,),
-                ).fetchall()
-            ] if shift else []
+            if is_range_mode:
+                crates, shift_codes = self._query_crates_in_range(
+                    conn, start_ts=start_ts, end_ts=end_ts, shift_id=shift_id
+                )
+                shift = None
+            else:
+                shift_codes = []
+                target_id = shift_id if shift_id is not None else self.active_shift_id
+                shift = conn.execute("SELECT * FROM shifts WHERE id = ?", (target_id,)).fetchone()
+                crates = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM crate_audits WHERE shift_id = ? ORDER BY crate_seq ASC",
+                        (target_id,),
+                    ).fetchall()
+                ] if shift else []
 
-        shift_dict = dict(shift) if shift else {
-            "shift_code": "N/A",
-            "started_at": "--",
-            "ended_at": "--",
-            "total_pouches": 0,
-            "total_crates": 0,
-        }
+        if is_range_mode:
+            shift_label = (
+                f"DATE/TIME RANGE ({len(shift_codes)} shift{'s' if len(shift_codes) != 1 else ''})"
+                if shift_codes
+                else "DATE/TIME RANGE"
+            )
+            shift_dict = {
+                "shift_code": shift_label,
+                "started_at": start_ts or "BEGINNING",
+                "ended_at": end_ts or "NOW",
+                "total_pouches": sum(int(c.get("pouch_count", 0) or 0) for c in crates),
+                "total_crates": len(crates),
+            }
+        else:
+            shift_dict = dict(shift) if shift else {
+                "shift_code": "N/A",
+                "started_at": "--",
+                "ended_at": "--",
+                "total_pouches": 0,
+                "total_crates": 0,
+            }
         cs = self._compute_crate_summary(crates)
 
         buf = io.BytesIO()
@@ -860,7 +1039,12 @@ class ShiftLogger:
         ]
 
         if not display_crates:
-            table_data.append(["--", "--", f"0/{exp_target}", "PENDING", "0", "0", "0", "No crates have crossed the tripwire in this shift yet."])
+            empty_msg = (
+                "No crates crossed the tripwire within the selected date/time range."
+                if is_range_mode
+                else "No crates have crossed the tripwire in this shift yet."
+            )
+            table_data.append(["--", "--", f"0/{exp_target}", "PENDING", "0", "0", "0", empty_msg])
         else:
             for idx, c in enumerate(display_crates, start=1):
                 st = c["fill_status"]
