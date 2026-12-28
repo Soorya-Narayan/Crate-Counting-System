@@ -25,6 +25,8 @@ DEFAULT_RECENT_COUNTED_MAXLEN = 32
 POUCH_COLOR_CLASSES: Tuple[str, ...] = ("pouch_green", "pouch_orange", "pouch_purple")
 DEFAULT_COLOR_CONSENSUS_MIN_POUCHES = 3
 DEFAULT_COLOR_CONSENSUS_RATIO = 0.60
+DEFAULT_CONFIRM_FRAMES = 2
+DEFAULT_EDGE_MARGIN_RATIO = 0.04
 
 
 def bbox_iou(
@@ -257,6 +259,38 @@ def compute_mode_counts(
     return (mode_total, mode_green, mode_orange, mode_purple)
 
 
+def compute_confirmed_peak_counts(
+    history: Sequence[Tuple[int, int, int, int]],
+    min_confirm_frames: int = DEFAULT_CONFIRM_FRAMES,
+) -> Tuple[int, int, int, int]:
+    """
+    Compute occlusion-resilient (total, green, orange, purple) from per-frame history:
+      - Picks the HIGHEST `total` confirmed on at least `min_confirm_frames` (default 2)
+        independent frames. This rejects single-frame false-positive spikes (e.g.
+        20,20,21,20,20 -> 20) while recovering true counts when brief glare, shadow,
+        or edge occlusion drops 1-3 pouches on some frames (e.g. 19,20,21,22,22,21 -> 22).
+      - If no count reaches `min_confirm_frames` (e.g. a fast 2-frame crossing [19, 20]),
+        falls back cleanly to `compute_mode_counts(history)`.
+      - Per-colour counts are taken as the mode over frames where total == chosen_total.
+    """
+    if not history:
+        return (0, 0, 0, 0)
+
+    req = max(1, int(min_confirm_frames))
+    totals = [int(h[0]) for h in history]
+    freq = Counter(totals)
+    confirmed = [t for t, c in freq.items() if c >= req]
+    if not confirmed:
+        return compute_mode_counts(history)
+
+    chosen_total = max(confirmed)
+    matching = [h for h in history if int(h[0]) == chosen_total]
+    mode_green = _mode_recent_tiebreak([h[1] for h in matching])
+    mode_orange = _mode_recent_tiebreak([h[2] for h in matching])
+    mode_purple = _mode_recent_tiebreak([h[3] for h in matching])
+    return (chosen_total, mode_green, mode_orange, mode_purple)
+
+
 class CrateCountingEngine:
     """
     Stateful per-crate tripwire counting engine (no Flask/OpenCV/global state).
@@ -284,6 +318,8 @@ class CrateCountingEngine:
         color_consensus_enabled: bool = True,
         color_consensus_min_pouches: int = DEFAULT_COLOR_CONSENSUS_MIN_POUCHES,
         color_consensus_ratio: float = DEFAULT_COLOR_CONSENSUS_RATIO,
+        min_confirm_frames: int = DEFAULT_CONFIRM_FRAMES,
+        edge_margin_ratio: float = DEFAULT_EDGE_MARGIN_RATIO,
         initial_total_crates: int = 0,
         initial_total_pouches: int = 0,
         initial_last_crate: Optional[Dict[str, Any]] = None,
@@ -301,6 +337,8 @@ class CrateCountingEngine:
         self.color_consensus_enabled: bool = bool(color_consensus_enabled)
         self.color_consensus_min_pouches: int = max(1, int(color_consensus_min_pouches))
         self.color_consensus_ratio: float = float(color_consensus_ratio)
+        self.min_confirm_frames: int = max(1, int(min_confirm_frames))
+        self.edge_margin_ratio: float = max(0.0, min(0.20, float(edge_margin_ratio)))
 
         self.total_counted_crates: int = int(initial_total_crates)
         self.total_counted_pouches: int = int(initial_total_pouches)
@@ -308,6 +346,7 @@ class CrateCountingEngine:
         self.track_prev_positions: Dict[int, Tuple[float, float]] = {}
         self.track_last_seen: Dict[int, float] = {}
         self.track_histories: Dict[int, Deque[Tuple[int, int, int, int]]] = {}
+        self.track_full_histories: Dict[int, Deque[Tuple[int, int, int, int]]] = {}
         self.counted_crate_track_ids: Set[int] = set()
         # Bounded buffer of recently counted crate boxes: tid -> (bbox, last_seen_time)
         self.recent_counted_crates: "OrderedDict[int, Tuple[Tuple[float, float, float, float], float]]" = OrderedDict()
@@ -422,6 +461,7 @@ class CrateCountingEngine:
         self.track_prev_positions.clear()
         self.track_last_seen.clear()
         self.track_histories.clear()
+        self.track_full_histories.clear()
         self.counted_crate_track_ids.clear()
         self.recent_counted_crates.clear()
         self.last_crossed_crate = None
@@ -450,6 +490,7 @@ class CrateCountingEngine:
             self.track_last_seen.pop(tid, None)
             self.track_prev_positions.pop(tid, None)
             self.track_histories.pop(tid, None)
+            self.track_full_histories.pop(tid, None)
             self.counted_crate_track_ids.discard(tid)
         return stale
 
@@ -461,6 +502,7 @@ class CrateCountingEngine:
         now_time: float,
         detect_crates: bool = True,
         detect_pouches: bool = True,
+        frame_height: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Process one frame of tracked crates and detected pouches.
@@ -514,7 +556,21 @@ class CrateCountingEngine:
                 if hist is None:
                     hist = deque(maxlen=self.history_maxlen)
                     self.track_histories[tid] = hist
-                hist.append((cur_total, cur_green, cur_orange, cur_purple))
+                obs = (cur_total, cur_green, cur_orange, cur_purple)
+                hist.append(obs)
+
+                # Track observations where the crate is fully inside the vertical sweet-spot
+                # (not partially clipped at the top or bottom border of the frame).
+                is_full_view = True
+                if frame_height is not None and frame_height > 0:
+                    edge_px = float(frame_height) * self.edge_margin_ratio
+                    is_full_view = (float(bbox[1]) >= edge_px) and (float(bbox[3]) <= (float(frame_height) - edge_px))
+                if is_full_view:
+                    fhist = self.track_full_histories.get(tid)
+                    if fhist is None:
+                        fhist = deque(maxlen=self.history_maxlen)
+                        self.track_full_histories[tid] = fhist
+                    fhist.append(obs)
 
                 if already_crossed:
                     # Keep latest box/timestamp fresh while this counted crate remains in view
@@ -543,7 +599,16 @@ class CrateCountingEngine:
                             already_crossed = True
 
                             observed_frames = len(hist)
-                            mode_total, mode_g, mode_o, mode_p = compute_mode_counts(hist)
+                            full_hist = self.track_full_histories.get(tid)
+                            effective_hist = (
+                                full_hist
+                                if (full_hist is not None and len(full_hist) >= self.min_confirm_frames)
+                                else hist
+                            )
+                            mode_total, mode_g, mode_o, mode_p = compute_confirmed_peak_counts(
+                                effective_hist,
+                                min_confirm_frames=self.min_confirm_frames,
+                            )
                             low_conf = observed_frames < self.min_confident_frames
 
                             self.total_counted_crates += 1

@@ -42,6 +42,7 @@ from ultralytics import YOLO
 from auth import PIN_NOT_CONFIGURED_MSG, SupervisorAuthManager, register_auth_routes
 from baumer_camera import BaumerCamera
 from counting import CrateCountingEngine
+from dataset_collector import DatasetFrameCollector
 from email_reporter import DailyEmailReporter
 from remote_access import RemoteAccessMonitor
 from shift_logger import (
@@ -669,6 +670,10 @@ daily_email_reporter = DailyEmailReporter(
     },
 )
 
+dataset_collector = DatasetFrameCollector(
+    output_dir=os.environ.get("VISION_DATASET_CAPTURE_DIR", "data/dataset_capture"),
+)
+
 
 def get_auto_shift_reset_status(now: Optional[datetime] = None) -> Dict[str, Any]:
     if _AUTO_SHIFT_RESET_HM is None:
@@ -1158,6 +1163,7 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
                 now_time=now_time,
                 detect_crates=detect_crates,
                 detect_pouches=detect_pouches,
+                frame_height=h,
             )
             if count_res["crossed_events"]:
                 shift_snap, crate_snap = _get_committed_snapshot()
@@ -1180,6 +1186,19 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
         for ev in count_res["crossed_events"]:
             tracker_state["pulse_frames"] = 8
             db_writer.enqueue(ev)
+
+        if count_res["crossed_events"]:
+            first_ev = count_res["crossed_events"][0]
+            dataset_collector.maybe_enqueue(
+                clean_frame_bgr=frame,
+                items=filtered_items,
+                now_mono=now_time,
+                meta={
+                    "pouch_count": first_ev.get("pouch_count"),
+                    "fill_status": first_ev.get("fill_status"),
+                    "track_id": first_ev.get("track_id"),
+                },
+            )
 
     approaching_pouches = count_res["approaching_crate_pouches"]
     loose_pouches_in_view = count_res["loose_pouches_in_view"]
@@ -2039,6 +2058,7 @@ def get_status():
     payload["confidence_cutoff"] = confidence_cutoff
     payload["auto_shift_reset"] = get_auto_shift_reset_status()
     payload["daily_email"] = daily_email_reporter.get_public_status()
+    payload["dataset_capture"] = dataset_collector.get_status()
     return jsonify(payload)
 
 
@@ -2656,6 +2676,33 @@ def send_test_report_email():
     except Exception as e:
         logger.warning(f"Manual/test email send failed: {e}")
         return jsonify({"ok": False, "error": str(e)}), 400
+
+
+@app.route('/api/dataset/start', methods=['POST'])
+@require_supervisor
+def start_dataset_capture():
+    """Start zero-impact background capture of clean crate frames + YOLO pre-labels."""
+    data = request.json or {}
+    target_count = int(data.get("target_count", 250))
+    min_interval_s = float(data.get("min_interval_s", 2.0))
+    status = dataset_collector.start(target_count=target_count, min_interval_s=min_interval_s)
+    return jsonify({"ok": True, "dataset_capture": status})
+
+
+@app.route('/api/dataset/stop', methods=['POST'])
+@require_supervisor
+def stop_dataset_capture():
+    """Stop active background dataset capture."""
+    status = dataset_collector.stop()
+    return jsonify({"ok": True, "dataset_capture": status})
+
+
+@app.route('/api/dataset/cleanup', methods=['POST'])
+@require_supervisor
+def cleanup_dataset_capture():
+    """Delete all captured dataset frames/labels from the Pi to reclaim SD card space."""
+    res = dataset_collector.cleanup()
+    return jsonify(res)
 
 
 if __name__ == '__main__':

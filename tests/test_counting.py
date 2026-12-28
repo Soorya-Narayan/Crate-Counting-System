@@ -16,6 +16,7 @@ from counting import (
     assign_pouches_to_crates,
     bbox_iou,
     classify_crate_fill,
+    compute_confirmed_peak_counts,
     compute_mode_counts,
     format_crate_verdict,
 )
@@ -625,6 +626,62 @@ class TestShiftLoggerDurability(unittest.TestCase):
         by_tid = {x["track_id"]: x for x in res2["per_crate_counts"]}
         self.assertEqual((by_tid[11]["green"], by_tid[11]["orange"]), (12, 0))
         self.assertEqual((by_tid[12]["purple"], by_tid[12]["green"]), (12, 0))
+
+    def test_confirmed_peak_recovers_occlusion_dips_and_ignores_partial_edge_frames(self):
+        """
+        Confirmed-peak counting recovers 22/22 when brief glare/shadow dips drop some frames
+        (e.g. 19,20,21,22,22,21 -> 22), rejects 1-frame spikes (22,23,22 -> 22), preserves
+        genuinely underfilled crates (19,19,18 -> 19), and ignores partially-clipped entry frames.
+        """
+        # Unit checks on compute_confirmed_peak_counts
+        self.assertEqual(
+            compute_confirmed_peak_counts([
+                (19, 0, 19, 0), (20, 0, 20, 0), (21, 0, 21, 0),
+                (22, 0, 22, 0), (22, 0, 22, 0), (21, 0, 21, 0),
+            ]),
+            (22, 0, 22, 0),
+        )
+        # Single-frame overcount spike above 22 is still rejected
+        self.assertEqual(
+            compute_confirmed_peak_counts([
+                (21, 0, 21, 0), (22, 0, 22, 0), (23, 0, 23, 0), (22, 0, 22, 0),
+            ]),
+            (22, 0, 22, 0),
+        )
+        # Genuine underfilled crate (19 pouches) still logs 19
+        self.assertEqual(
+            compute_confirmed_peak_counts([
+                (18, 18, 0, 0), (19, 19, 0, 0), (19, 19, 0, 0), (18, 18, 0, 0),
+            ]),
+            (19, 19, 0, 0),
+        )
+
+        # End-to-end: crate enters clipped at top border (y1=0 -> sees only 14, 16), then enters
+        # full view (y1>=40, y2<=960 on 1000px frame) with occlusion dips [20, 22, 22, 21] -> logs 22!
+        eng = CrateCountingEngine(expected_pouches=22)
+        line_y = 500.0
+        frame_h = 1000
+        frames = [
+            # Clipped at top border (y1=5 < 40) -> ignored once full-view frames exist
+            (5, 165, 14),
+            (10, 170, 14),
+            (15, 175, 14),
+            # Fully inside frame sweet spot -> sees 20, 22, 22, 21 while crossing tripwire
+            (200, 360, 20),
+            (310, 470, 22),
+            (390, 550, 22),
+            (450, 610, 21),  # center y=530 -> crosses line_y=500
+        ]
+        crossed = []
+        for idx, (y1, y2, n) in enumerate(frames):
+            c = _crate(55, 100, y1, 460, y2)
+            ps = _pouches_in_box(100, y1, 460, y2, n, "pouch_orange")
+            res = eng.process_frame([c], ps, line_y=line_y, now_time=float(idx) * 0.1, frame_height=frame_h)
+            crossed.extend(res["crossed_events"])
+
+        self.assertEqual(len(crossed), 1)
+        self.assertEqual(crossed[0]["pouch_count"], 22)
+        self.assertEqual(crossed[0]["fill_status"], "FILLED")
 
 
 if __name__ == "__main__":

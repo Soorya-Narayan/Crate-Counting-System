@@ -52,4 +52,5 @@ data/auth.json
 data/secret.key
 data/email_config.json
 data/pending_email_reports.json
+data/dataset_capture/
 data/*.tmp

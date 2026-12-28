@@ -310,6 +310,7 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
                 "SHIFT_DB_PATH",
                 "VISION_EMAIL_CONFIG_PATH",
                 "VISION_EMAIL_QUEUE_PATH",
+                "VISION_DATASET_CAPTURE_DIR",
             )
         }
         os.environ["VISION_SKIP_RUNTIME"] = "1"
@@ -318,6 +319,7 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
         os.environ["SHIFT_DB_PATH"] = os.path.join(cls.tmpdir.name, "shifts.db")
         os.environ["VISION_EMAIL_CONFIG_PATH"] = os.path.join(cls.tmpdir.name, "email_config.json")
         os.environ["VISION_EMAIL_QUEUE_PATH"] = os.path.join(cls.tmpdir.name, "pending_email_reports.json")
+        os.environ["VISION_DATASET_CAPTURE_DIR"] = os.path.join(cls.tmpdir.name, "dataset_capture")
 
         if "app" in sys.modules:
             cls.app_mod = importlib.reload(sys.modules["app"])
@@ -357,8 +359,11 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             ("POST", "/api/shift/new", {}),
             ("POST", "/api/shift/reset_all", {}),
             ("POST", "/api/email/send_test", {}),
+            ("POST", "/api/dataset/start", {"target_count": 10}),
+            ("POST", "/api/dataset/stop", {}),
+            ("POST", "/api/dataset/cleanup", {}),
         ]
-        self.assertEqual(len(protected_routes), 20)
+        self.assertEqual(len(protected_routes), 23)
 
         # 1. Before PIN is configured: every protected route returns 403 PIN_NOT_CONFIGURED
         for method, path, body in protected_routes:
