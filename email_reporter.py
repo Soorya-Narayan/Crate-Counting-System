@@ -32,6 +32,7 @@ DEFAULT_REPORT_RECIPIENTS: List[str] = [
     "ercmpukdprod@milma.com",
     "ercmpukdplant@milma.com",
     "ercmpukddm@milma.com",
+    "surya@goosesolutions.in",
 ]
 
 DEFAULT_EMAIL_CONFIG_PATH = os.environ.get("VISION_EMAIL_CONFIG_PATH", "data/email_config.json")

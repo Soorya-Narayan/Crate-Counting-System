@@ -65,6 +65,7 @@ class TestEmailReporter(unittest.TestCase):
                 "ercmpukdprod@milma.com",
                 "ercmpukdplant@milma.com",
                 "ercmpukddm@milma.com",
+                "surya@goosesolutions.in",
             ],
         )
 
