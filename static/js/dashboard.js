@@ -81,6 +81,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const lastCrateHeadline = document.getElementById('lastCrateHeadline');
     const lastCrateDetail = document.getElementById('lastCrateDetail');
     const lastCrateBlocks = document.getElementById('lastCrateBlocks');
+    const summaryStaleNotice = document.getElementById('summaryStaleNotice');
 
     const crateInViewSub = document.getElementById('crateInViewSub');
     const crateInViewValue = document.getElementById('crateInViewValue');
@@ -89,6 +90,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const shiftPouchesBig = document.getElementById('shiftPouchesBig');
     const shiftAverageVal = document.getElementById('shiftAverageVal');
 
+    const last20Sub = document.getElementById('last20Sub');
     const last20CratesStrip = document.getElementById('last20CratesStrip');
 
     // Bottom Row
@@ -529,30 +531,62 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     const FETCH_TIMEOUT_MS = 3000;
     const CONNECTION_LOST_MS = 5000;
+    const SUMMARY_STALE_MS = 10000;
 
     let lastKnownShiftId = null;
     let lastKnownShiftCrates = null;
     let lastGoodFrameAt = null;
     let lastSuccessfulStatusAt = Date.now();
+    let lastSuccessfulSummaryAt = Date.now();
     let consecutiveStatusFailures = 0;
     let isConnectionLost = false;
+    let isSummaryStale = false;
     let videoStreamErrored = false;
 
-    async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+    /**
+     * Fetch and parse JSON while keeping the AbortController timeout active until
+     * the entire response body has been read and parsed (not just until headers arrive).
+     */
+    async function fetchJsonWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
         const controller = new AbortController();
         const timerId = setTimeout(() => controller.abort(), timeoutMs);
         try {
-            return await fetch(url, { ...options, signal: controller.signal });
+            const res = await fetch(url, { ...options, signal: controller.signal });
+            if (!res.ok) {
+                return { ok: false, status: res.status, data: null };
+            }
+            const data = await res.json();
+            return { ok: true, status: res.status, data };
         } finally {
             clearTimeout(timerId);
         }
     }
 
+    function applySummaryStaleUI(stale) {
+        const showStale = Boolean(stale && !isConnectionLost);
+        if (viewMonitor) viewMonitor.classList.toggle('summary-stale', showStale);
+        if (summaryStaleNotice) summaryStaleNotice.classList.toggle('hidden', !showStale);
+        if (last20Sub) {
+            last20Sub.textContent = showStale ? 'Crate results not updating' : 'Newest at right';
+        }
+        if (showStale && lastCrateCard) {
+            lastCrateCard.classList.remove('state-fault');
+            lastCrateCard.classList.add('state-neutral');
+        }
+    }
+
     function markConnectionLostIfStale() {
-        if (!isConnectionLost && (Date.now() - lastSuccessfulStatusAt) >= CONNECTION_LOST_MS) {
+        const now = Date.now();
+        if (!isConnectionLost && (now - lastSuccessfulStatusAt) >= CONNECTION_LOST_MS) {
             dismissBootSplash();
             isConnectionLost = true;
+            applySummaryStaleUI(false);
             renderCameraAndSystemStatus({});
+            return;
+        }
+        if (!isConnectionLost && !isSummaryStale && (now - lastSuccessfulSummaryAt) >= SUMMARY_STALE_MS) {
+            isSummaryStale = true;
+            applySummaryStaleUI(true);
         }
     }
 
@@ -1128,12 +1162,18 @@ document.addEventListener('DOMContentLoaded', () => {
     let summaryFetchInFlight = false;
 
     async function fetchShiftSummary() {
-        if (summaryFetchInFlight) return;
+        if (summaryFetchInFlight) return false;
         summaryFetchInFlight = true;
         try {
-            const res = await fetchWithTimeout('/api/shift/summary', { cache: 'no-store' }, FETCH_TIMEOUT_MS);
-            if (!res.ok) return;
-            const d = await res.json();
+            const result = await fetchJsonWithTimeout('/api/shift/summary', { cache: 'no-store' }, FETCH_TIMEOUT_MS);
+            if (!result.ok || !result.data) {
+                markConnectionLostIfStale();
+                return false;
+            }
+            const d = result.data;
+            lastSuccessfulSummaryAt = Date.now();
+            isSummaryStale = false;
+            applySummaryStaleUI(false);
 
             const recentCrates = Array.isArray(d.recent_crates) ? d.recent_crates : [];
             renderLastCrateFromRecord(recentCrates.length > 0 ? recentCrates[0] : null);
@@ -1165,8 +1205,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     }).join('');
                 }
             }
+            return true;
         } catch (err) {
+            markConnectionLostIfStale();
             console.error('Error fetching shift summary:', err);
+            return false;
         } finally {
             summaryFetchInFlight = false;
         }
@@ -1174,13 +1217,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function fetchStatus() {
         try {
-            const res = await fetchWithTimeout('/api/status', { cache: 'no-store' }, FETCH_TIMEOUT_MS);
-            if (!res.ok) {
+            const result = await fetchJsonWithTimeout('/api/status', { cache: 'no-store' }, FETCH_TIMEOUT_MS);
+            if (!result.ok || !result.data) {
                 consecutiveStatusFailures += 1;
                 markConnectionLostIfStale();
                 return;
             }
-            const data = await res.json();
+            const data = result.data;
             const wasLost = isConnectionLost;
             lastSuccessfulStatusAt = Date.now();
             consecutiveStatusFailures = 0;
@@ -1189,6 +1232,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 refreshActiveStreams();
             }
             updateUI(data);
+            if ((Date.now() - lastSuccessfulSummaryAt) >= SUMMARY_STALE_MS) {
+                isSummaryStale = true;
+                applySummaryStaleUI(true);
+            }
         } catch (err) {
             consecutiveStatusFailures += 1;
             markConnectionLostIfStale();
@@ -1953,10 +2000,19 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
 
-    // Initial load, polling loops, and 5s connection-lost watchdog
-    fetchShiftSummary();
-    setInterval(fetchShiftSummary, 5000);
+    // Initial load, resilient self-resuming polling loops, and staleness watchdog
     setInterval(markConnectionLostIfStale, 500);
+
+    async function pollSummaryLoop() {
+        let ok = false;
+        try {
+            ok = await fetchShiftSummary();
+        } catch (_) {
+            ok = false;
+        }
+        setTimeout(pollSummaryLoop, ok ? 5000 : 1500);
+    }
+    pollSummaryLoop();
 
     let isFetching = false;
     async function pollTelemetryLoop() {

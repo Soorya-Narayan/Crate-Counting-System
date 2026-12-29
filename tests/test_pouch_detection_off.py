@@ -295,6 +295,39 @@ class TestPouchDetectionOffAndEmptyCrates(unittest.TestCase):
         self.assertEqual(classify_crate_fill(0, 22, pouches_counted=True), "EMPTY")
         self.assertEqual(classify_crate_fill(1, 22, pouches_counted=True), "UNDERFILLED")
 
+    def test_pdf_audit_remark_wraps_within_column_width(self):
+        """Audit Remark cells in PDF use ReportLab Paragraph flowables so long remarks wrap inside the column."""
+        from reportlab.platypus import Paragraph, Table
+
+        captured_tables = []
+        orig_table_init = Table.__init__
+
+        def _spy_init(self_tbl, data, *args, **kwargs):
+            captured_tables.append((data, kwargs.get("colWidths")))
+            return orig_table_init(self_tbl, data, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sl = ShiftLogger(os.path.join(tmpdir, "milma.db"))
+            sl.record_crate_audit("crate", 20, 0, 20, 0, track_id=1, confidence=0.9, expected_pouches=22, low_confidence=True, pouches_counted=True)
+            sl.record_crate_audit("crate", 0, 0, 0, 0, track_id=2, confidence=0.9, expected_pouches=22, pouches_counted=False)
+            sl.record_crate_audit("crate", 0, 0, 0, 0, track_id=3, confidence=0.9, expected_pouches=22, pouches_counted=True)
+
+            from unittest import mock
+            with mock.patch.object(Table, "__init__", _spy_init):
+                pdf_bytes = sl.export_shift_pdf(expected_pouches=22)
+
+            self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+            detail_tables = [t for t in captured_tables if t[0] and t[0][0] and t[0][0][0] == "Crate ID"]
+            self.assertEqual(len(detail_tables), 1)
+            data, col_widths = detail_tables[0]
+            remark_col_w = col_widths[-1]
+            self.assertGreaterEqual(remark_col_w, 130)  # >= ~46mm
+            for row in data[1:]:
+                remark_cell = row[-1]
+                self.assertIsInstance(remark_cell, Paragraph)
+                w_used, _ = remark_cell.wrap(remark_col_w - 8, 1000)
+                self.assertLessEqual(w_used, remark_col_w - 8)
+
 
 if __name__ == "__main__":
     unittest.main()

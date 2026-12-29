@@ -1234,9 +1234,18 @@ class ShiftLogger:
             ("INNERGRID", (0, 0), (-1, -1), 0.35, C_BORDER),
             ("TOPPADDING", (0, 0), (-1, -1), 5),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ]
+
+        remark_style = ParagraphStyle(
+            "AuditRemarkCell",
+            parent=styles["Normal"],
+            fontName="Helvetica",
+            fontSize=7.5,
+            leading=9.5,
+            textColor=C_TEXT_DARK,
+        )
 
         if not display_crates:
             empty_msg = (
@@ -1244,7 +1253,7 @@ class ShiftLogger:
                 if is_range_mode
                 else "No crates have crossed the tripwire in this shift yet."
             )
-            table_data.append(["--", "--", f"0/{exp_target}", "PENDING", "0", "0", "0", empty_msg])
+            table_data.append(["--", "--", f"0/{exp_target}", "PENDING", "0", "0", "0", Paragraph(empty_msg, remark_style)])
         else:
             for idx, c in enumerate(display_crates, start=1):
                 st = self._effective_fill_status(c)
@@ -1259,7 +1268,7 @@ class ShiftLogger:
                         "-",
                         "-",
                         "-",
-                        f"Crate {c['crate_seq']:04d}: pouches not counted (detection off)",
+                        Paragraph("Pouches not counted (detection off)", remark_style),
                     ])
                 elif st == "EMPTY":
                     lc_suffix = " [LOW CONF]" if is_lc else ""
@@ -1271,11 +1280,11 @@ class ShiftLogger:
                         "0",
                         "0",
                         "0",
-                        f"Crate {c['crate_seq']:04d}: empty crate (0 pouches){lc_suffix}",
+                        Paragraph(f"Empty crate (0 pouches){lc_suffix}", remark_style),
                     ])
                 else:
                     lc_suffix = " [LOW CONF]" if is_lc else ""
-                    remark = f"Crate {c['crate_seq']:04d}: {c['pouch_count']} pouches ({st.lower()}){lc_suffix}"
+                    remark = f"{c['pouch_count']}/{c['expected_pouches']} pouches ({st.lower()}){lc_suffix}"
                     table_data.append([
                         c["crate_code"],
                         ts_short,
@@ -1284,7 +1293,7 @@ class ShiftLogger:
                         str(c["pouch_green"]),
                         str(c["pouch_orange"]),
                         str(c["pouch_purple"]),
-                        remark,
+                        Paragraph(remark, remark_style),
                     ])
                 if idx % 2 == 0:
                     row_styles.append(("BACKGROUND", (0, idx), (-1, idx), C_ROW_ALT))
@@ -1304,7 +1313,7 @@ class ShiftLogger:
                     row_styles.append(("TEXTCOLOR", (3, idx), (3, idx), C_TEXT_MUTED))
                     row_styles.append(("FONTNAME", (3, idx), (3, idx), "Helvetica-Bold"))
 
-        col_w = [24 * mm, 31 * mm, 16 * mm, 24 * mm, 12 * mm, 14 * mm, 13 * mm, usable_w - 134 * mm]
+        col_w = [21 * mm, 29 * mm, 19 * mm, 24 * mm, 11 * mm, 13 * mm, 12 * mm, usable_w - 129 * mm]
         crate_tbl = Table(table_data, colWidths=col_w, repeatRows=1)
         crate_tbl.setStyle(TableStyle(row_styles))
         story.append(crate_tbl)

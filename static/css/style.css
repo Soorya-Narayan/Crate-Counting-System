@@ -406,6 +406,34 @@ button, input, select, textarea {
     opacity: 0.35;
 }
 
+/* Dim Last crate card + Last 20 strip and suppress red fault state when /api/shift/summary is stale (>10s) */
+#viewMonitor.summary-stale .last-crate-card {
+    background: var(--bg-card);
+    border-color: var(--divider);
+    color: var(--text-primary);
+}
+
+#viewMonitor.summary-stale .last-crate-top,
+#viewMonitor.summary-stale .last-crate-headline,
+#viewMonitor.summary-stale .last-crate-detail,
+#viewMonitor.summary-stale .pouch-blocks-row,
+#viewMonitor.summary-stale .last-20-tiles {
+    opacity: 0.35;
+}
+
+#viewMonitor.summary-stale .crate-tile.is-fault {
+    background: var(--bg-tile);
+    color: var(--text-secondary);
+}
+
+.summary-stale-notice {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+    opacity: 1;
+    margin-top: 2px;
+}
+
 /* Unlocked Supervisor Controls Strip (only rendered when unlocked) */
 .unlocked-controls-bar {
     display: flex;

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Vision | Milma Kottayam Dairy, Line 1</title>
     <!-- Fully offline-safe local CSS & bundled Barlow fonts (no external CDN calls) -->
-    <link rel="stylesheet" href="/static/css/style.css?v=4.1">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.2">
 </head>
 <body>
     <!-- Minimalist Boot / Refresh Loading Screen -->
@@ -108,6 +108,7 @@
                                 <div id="lastCrateHeadline" class="last-crate-headline is-waiting">Waiting for first crate</div>
                                 <div id="lastCrateDetail" class="last-crate-detail tabular">No crate has crossed the count line yet</div>
                                 <div id="lastCrateBlocks" class="pouch-blocks-row hidden" aria-hidden="true"></div>
+                                <div id="summaryStaleNotice" class="summary-stale-notice hidden" role="status">Crate results not updating</div>
                             </section>
 
                             <!-- 2. CRATE IN VIEW CARD -->
@@ -144,7 +145,7 @@
                     <section class="hmi-card last-20-card" aria-label="Last 20 crates">
                         <div class="last-20-meta">
                             <div class="card-title">Last 20 crates</div>
-                            <div class="card-sub">Newest at right</div>
+                            <div id="last20Sub" class="card-sub">Newest at right</div>
                         </div>
                         <div id="last20CratesStrip" class="last-20-tiles">
                             <span class="last-20-empty">No crates recorded yet</span>
@@ -453,6 +454,6 @@
     </div>
 
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=4.1"></script>
+    <script src="/static/js/dashboard.js?v=4.2"></script>
 </body>
 </html>
