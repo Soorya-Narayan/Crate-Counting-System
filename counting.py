@@ -49,15 +49,22 @@ def bbox_iou(
     return (inter / union) if union > 0.0 else 0.0
 
 
-def classify_crate_fill(pouch_count: int, expected: int = DEFAULT_EXPECTED_POUCHES) -> str:
+def classify_crate_fill(
+    pouch_count: int,
+    expected: int = DEFAULT_EXPECTED_POUCHES,
+    pouches_counted: Optional[bool] = True,
+) -> str:
     """
     Canonical crate fill classification shared by live verdicts and SQLite audits.
     Every count >= 0 maps deterministically:
-      0           -> EMPTY
-      1..expected-1 -> UNDERFILLED
-      expected    -> FILLED
-      > expected  -> OVERFILLED
+      pouches_counted is False -> NOT_COUNTED
+      0                        -> EMPTY
+      1..expected-1            -> UNDERFILLED
+      expected                 -> FILLED
+      > expected               -> OVERFILLED
     """
+    if pouches_counted is False:
+        return "NOT_COUNTED"
     count = int(pouch_count)
     exp = max(1, int(expected))
     if count <= 0:
@@ -74,13 +81,17 @@ def format_crate_verdict(
     expected: int = DEFAULT_EXPECTED_POUCHES,
     crate_code: Optional[str] = None,
     low_confidence: bool = False,
+    pouches_counted: Optional[bool] = True,
 ) -> Tuple[str, str]:
     """
     Format a consistent industrial audit badge label and CSS class for any pouch count.
     Returns: (status_text, css_class)
     """
-    fill_status = classify_crate_fill(pouch_count, expected)
+    fill_status = classify_crate_fill(pouch_count, expected, pouches_counted=pouches_counted)
     prefix = f"{crate_code} · " if crate_code else ""
+    if fill_status == "NOT_COUNTED":
+        return f"{prefix}NOT COUNTED", "badge-warn"
+
     suffix = " [LOW CONF]" if low_confidence else ""
 
     if fill_status == "FILLED":
@@ -356,11 +367,14 @@ class CrateCountingEngine:
         self.last_crossed_crate: Optional[Dict[str, Any]] = None
 
         if initial_last_crate:
+            raw_pc = initial_last_crate.get("pouches_counted")
+            pc_bool = None if raw_pc is None else bool(int(raw_pc))
             self.set_last_crossed_crate(
                 crate_code=initial_last_crate.get("crate_code"),
                 pouch_count=int(initial_last_crate.get("pouch_count", 0)),
                 expected_pouches=int(initial_last_crate.get("expected_pouches", self.expected_pouches)),
                 low_confidence=bool(initial_last_crate.get("low_confidence", 0)),
+                pouches_counted=pc_bool,
             )
 
     def _record_counted_box(
@@ -411,11 +425,14 @@ class CrateCountingEngine:
         self.total_counted_crates = int(total_crates)
         self.total_counted_pouches = int(total_pouches)
         if last_crate is not None:
+            raw_pc = last_crate.get("pouches_counted")
+            pc_bool = None if raw_pc is None else bool(int(raw_pc))
             self.set_last_crossed_crate(
                 crate_code=last_crate.get("crate_code"),
                 pouch_count=int(last_crate.get("pouch_count", 0)),
                 expected_pouches=int(last_crate.get("expected_pouches", self.expected_pouches)),
                 low_confidence=bool(last_crate.get("low_confidence", 0)),
+                pouches_counted=pc_bool,
             )
 
     def set_last_crossed_crate(
@@ -424,6 +441,7 @@ class CrateCountingEngine:
         pouch_count: int,
         expected_pouches: Optional[int] = None,
         low_confidence: bool = False,
+        pouches_counted: Optional[bool] = True,
     ) -> None:
         """Update the audit badge from the final logged crate crossing."""
         exp = int(expected_pouches) if expected_pouches is not None else self.expected_pouches
@@ -432,6 +450,7 @@ class CrateCountingEngine:
             expected=exp,
             crate_code=crate_code,
             low_confidence=low_confidence,
+            pouches_counted=pouches_counted,
         )
         self.last_audit_status = verdict_txt
         self.last_audit_class = verdict_cls
@@ -439,8 +458,9 @@ class CrateCountingEngine:
             "crate_code": crate_code,
             "pouch_count": int(pouch_count),
             "expected_pouches": exp,
-            "fill_status": classify_crate_fill(pouch_count, exp),
+            "fill_status": classify_crate_fill(pouch_count, exp, pouches_counted=pouches_counted),
             "low_confidence": bool(low_confidence),
+            "pouches_counted": pouches_counted,
             "verdict_text": verdict_txt,
             "verdict_class": verdict_cls,
         }
@@ -466,11 +486,14 @@ class CrateCountingEngine:
         self.recent_counted_crates.clear()
         self.last_crossed_crate = None
         if last_crate:
+            raw_pc = last_crate.get("pouches_counted")
+            pc_bool = None if raw_pc is None else bool(int(raw_pc))
             self.set_last_crossed_crate(
                 crate_code=last_crate.get("crate_code"),
                 pouch_count=int(last_crate.get("pouch_count", 0)),
                 expected_pouches=int(last_crate.get("expected_pouches", self.expected_pouches)),
                 low_confidence=bool(last_crate.get("low_confidence", 0)),
+                pouches_counted=pc_bool,
             )
         else:
             self.last_audit_status = "AWAITING CRATE"
@@ -599,20 +622,25 @@ class CrateCountingEngine:
                             already_crossed = True
 
                             observed_frames = len(hist)
-                            full_hist = self.track_full_histories.get(tid)
-                            effective_hist = (
-                                full_hist
-                                if (full_hist is not None and len(full_hist) >= self.min_confirm_frames)
-                                else hist
-                            )
-                            mode_total, mode_g, mode_o, mode_p = compute_confirmed_peak_counts(
-                                effective_hist,
-                                min_confirm_frames=self.min_confirm_frames,
-                            )
-                            low_conf = observed_frames < self.min_confident_frames
+                            pouches_were_counted = bool(detect_pouches)
+                            if pouches_were_counted:
+                                full_hist = self.track_full_histories.get(tid)
+                                effective_hist = (
+                                    full_hist
+                                    if (full_hist is not None and len(full_hist) >= self.min_confirm_frames)
+                                    else hist
+                                )
+                                mode_total, mode_g, mode_o, mode_p = compute_confirmed_peak_counts(
+                                    effective_hist,
+                                    min_confirm_frames=self.min_confirm_frames,
+                                )
+                                low_conf = observed_frames < self.min_confident_frames
+                            else:
+                                mode_total, mode_g, mode_o, mode_p = (0, 0, 0, 0)
+                                low_conf = False
 
                             self.total_counted_crates += 1
-                            if detect_pouches:
+                            if pouches_were_counted:
                                 self.total_counted_pouches += mode_total
 
                             provisional_code = f"CRATE-{self.total_counted_crates:04d}"
@@ -621,6 +649,7 @@ class CrateCountingEngine:
                                 pouch_count=mode_total,
                                 expected_pouches=self.expected_pouches,
                                 low_confidence=low_conf,
+                                pouches_counted=pouches_were_counted,
                             )
 
                             crossed_events.append({
@@ -632,9 +661,14 @@ class CrateCountingEngine:
                                 "pouch_orange": mode_o,
                                 "pouch_purple": mode_p,
                                 "expected_pouches": self.expected_pouches,
-                                "fill_status": classify_crate_fill(mode_total, self.expected_pouches),
+                                "fill_status": classify_crate_fill(
+                                    mode_total,
+                                    self.expected_pouches,
+                                    pouches_counted=pouches_were_counted,
+                                ),
                                 "observed_frames": observed_frames,
                                 "low_confidence": low_conf,
+                                "pouches_counted": pouches_were_counted,
                             })
 
                 self.track_prev_positions[tid] = (cx, cy)

@@ -216,6 +216,7 @@ class ShiftLogger:
                     track_id INTEGER,
                     confidence REAL,
                     low_confidence INTEGER NOT NULL DEFAULT 0,
+                    pouches_counted INTEGER,
                     FOREIGN KEY (shift_id) REFERENCES shifts(id)
                 );
 
@@ -227,13 +228,20 @@ class ShiftLogger:
                     ON crate_audits(timestamp);
                 """
             )
-            # Auto-migrate existing DBs without losing shift data (back up first!)
+            # Auto-migrate existing DBs without losing shift data (back up once before altering!)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(crate_audits)").fetchall()}
-            if "low_confidence" not in cols:
+            need_low_conf = "low_confidence" not in cols
+            need_pouches_counted = "pouches_counted" not in cols
+            if need_low_conf or need_pouches_counted:
                 self._backup_before_migration(conn)
-                conn.execute("ALTER TABLE crate_audits ADD COLUMN low_confidence INTEGER NOT NULL DEFAULT 0;")
+                if need_low_conf:
+                    conn.execute("ALTER TABLE crate_audits ADD COLUMN low_confidence INTEGER NOT NULL DEFAULT 0;")
+                    logger.info("Migrated crate_audits table: added low_confidence column.")
+                if need_pouches_counted:
+                    # Leave existing rows as NULL (unknown) for strict backward compatibility
+                    conn.execute("ALTER TABLE crate_audits ADD COLUMN pouches_counted INTEGER;")
+                    logger.info("Migrated crate_audits table: added pouches_counted column (old rows left NULL/unknown).")
                 conn.commit()
-                logger.info("Migrated crate_audits table: added low_confidence column.")
 
     @staticmethod
     def _generate_shift_code() -> str:
@@ -269,11 +277,22 @@ class ShiftLogger:
             if not row:
                 return {}
             d = dict(row)
-            lc_row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM crate_audits WHERE shift_id = ? AND low_confidence = 1",
+            stats_row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN low_confidence = 1 AND (pouches_counted IS NULL OR pouches_counted != 0) THEN 1 ELSE 0 END), 0) AS low_conf_cnt,
+                    COALESCE(SUM(CASE WHEN pouches_counted IS NULL OR pouches_counted != 0 THEN 1 ELSE 0 END), 0) AS counted_crates,
+                    COALESCE(SUM(CASE WHEN pouches_counted IS NULL OR pouches_counted != 0 THEN pouch_count ELSE 0 END), 0) AS counted_pouches,
+                    COALESCE(SUM(CASE WHEN pouches_counted = 0 THEN 1 ELSE 0 END), 0) AS not_counted_crates
+                FROM crate_audits
+                WHERE shift_id = ?
+                """,
                 (self.active_shift_id,),
             ).fetchone()
-            d["low_confidence_crates"] = int(lc_row["cnt"]) if lc_row else 0
+            d["low_confidence_crates"] = int(stats_row["low_conf_cnt"]) if stats_row else 0
+            d["pouches_counted_crates"] = int(stats_row["counted_crates"]) if stats_row else 0
+            d["pouches_in_counted_crates"] = int(stats_row["counted_pouches"]) if stats_row else 0
+            d["not_counted_crates"] = int(stats_row["not_counted_crates"]) if stats_row else 0
             return d
 
     def get_last_crate_audit(self, shift_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
@@ -340,14 +359,23 @@ class ShiftLogger:
         confidence: float = 0.0,
         expected_pouches: int = EXPECTED_POUCHES_DEFAULT,
         low_confidence: bool = False,
+        pouches_counted: Optional[bool] = True,
     ) -> Dict[str, Any]:
         """
         Atomically record a crate crossing with its sequential Crate ID (CRATE-0001, ...),
-        contained pouch count, per-color breakdown, fill classification, and low_confidence flag
-        inside a single explicit BEGIN IMMEDIATE / COMMIT / ROLLBACK transaction.
+        contained pouch count, per-color breakdown, fill classification, low_confidence flag,
+        and pouches_counted flag inside a single explicit BEGIN IMMEDIATE / COMMIT / ROLLBACK
+        transaction.
         """
         now_iso = datetime.now().isoformat(timespec="seconds")
-        fill_status = classify_crate_fill(pouch_count, expected_pouches)
+        pouches_counted_val = None if pouches_counted is None else (1 if pouches_counted else 0)
+        if pouches_counted is False:
+            pouch_count = 0
+            pouch_green = 0
+            pouch_orange = 0
+            pouch_purple = 0
+            low_confidence = False
+        fill_status = classify_crate_fill(pouch_count, expected_pouches, pouches_counted=pouches_counted)
         conf_pct = round(float(confidence) * 100.0, 1) if confidence <= 1.0 else round(float(confidence), 1)
         low_conf_int = 1 if low_confidence else 0
 
@@ -359,12 +387,13 @@ class ShiftLogger:
             "pouch_purple = pouch_purple + ?",
         ]
         params: List[Any] = [int(pouch_count), int(pouch_green), int(pouch_orange), int(pouch_purple)]
-        if crate_type == "empty_tray" or fill_status == "EMPTY":
-            col_updates.append("empty_trays = empty_trays + 1")
-        if fill_status == "UNDERFILLED":
-            col_updates.append("underfilled_alerts = underfilled_alerts + 1")
-        elif fill_status == "OVERFILLED":
-            col_updates.append("overfilled_alerts = overfilled_alerts + 1")
+        if fill_status != "NOT_COUNTED":
+            if crate_type == "empty_tray" or fill_status == "EMPTY":
+                col_updates.append("empty_trays = empty_trays + 1")
+            if fill_status == "UNDERFILLED":
+                col_updates.append("underfilled_alerts = underfilled_alerts + 1")
+            elif fill_status == "OVERFILLED":
+                col_updates.append("overfilled_alerts = overfilled_alerts + 1")
         params.append(self.active_shift_id)
 
         with self._lock:
@@ -383,9 +412,10 @@ class ShiftLogger:
                     INSERT INTO crate_audits (
                         shift_id, crate_seq, crate_code, timestamp, crate_type,
                         pouch_count, expected_pouches, fill_status,
-                        pouch_green, pouch_orange, pouch_purple, track_id, confidence, low_confidence
+                        pouch_green, pouch_orange, pouch_purple, track_id, confidence,
+                        low_confidence, pouches_counted
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         self.active_shift_id,
@@ -402,9 +432,14 @@ class ShiftLogger:
                         track_id,
                         conf_pct,
                         low_conf_int,
+                        pouches_counted_val,
                     ),
                 )
-                lc_tag = " [LOW_CONF]" if low_conf_int else ""
+                if fill_status == "NOT_COUNTED":
+                    ev_audit = f"{crate_code}: NOT COUNTED"
+                else:
+                    lc_tag = " [LOW_CONF]" if low_conf_int else ""
+                    ev_audit = f"{crate_code}: {pouch_count}/{expected_pouches} ({fill_status}){lc_tag}"
                 conn.execute(
                     """
                     INSERT INTO crossing_events
@@ -417,7 +452,7 @@ class ShiftLogger:
                         crate_type,
                         track_id,
                         conf_pct,
-                        f"{crate_code}: {pouch_count}/{expected_pouches} ({fill_status}){lc_tag}",
+                        ev_audit,
                     ),
                 )
                 conn.execute(
@@ -494,21 +529,54 @@ class ShiftLogger:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def _compute_crate_summary(self, crates: List[Dict[str, Any]]) -> Dict[str, int]:
-        filled = sum(1 for c in crates if c["fill_status"] == "FILLED")
-        underfilled = sum(1 for c in crates if c["fill_status"] == "UNDERFILLED")
-        overfilled = sum(1 for c in crates if c["fill_status"] == "OVERFILLED")
-        empty = sum(1 for c in crates if c["fill_status"] == "EMPTY")
-        low_conf = sum(1 for c in crates if int(c.get("low_confidence", 0) or 0) == 1)
-        total_p = sum(int(c["pouch_count"]) for c in crates)
+    @staticmethod
+    def _effective_fill_status(c: Dict[str, Any]) -> str:
+        pc = c.get("pouches_counted")
+        raw_status = str(c.get("fill_status") or "").upper()
+        if pc == 0 or raw_status == "NOT_COUNTED":
+            return "NOT_COUNTED"
+        if int(c.get("pouch_count", 0) or 0) == 0:
+            return "EMPTY"
+        return raw_status or "UNKNOWN"
+
+    def _compute_crate_summary(self, crates: List[Dict[str, Any]]) -> Dict[str, Any]:
+        filled = 0
+        underfilled = 0
+        overfilled = 0
+        empty = 0
+        not_counted = 0
+        low_conf = 0
+        counted_crates = 0
+        total_p = 0
+        for c in crates:
+            st = self._effective_fill_status(c)
+            if st == "NOT_COUNTED":
+                not_counted += 1
+                continue
+            counted_crates += 1
+            total_p += int(c.get("pouch_count", 0) or 0)
+            if st == "FILLED":
+                filled += 1
+            elif st == "UNDERFILLED":
+                underfilled += 1
+            elif st == "OVERFILLED":
+                overfilled += 1
+            elif st == "EMPTY":
+                empty += 1
+            if int(c.get("low_confidence", 0) or 0) == 1:
+                low_conf += 1
+        avg_pouches = round(total_p / counted_crates, 1) if counted_crates > 0 else None
         return {
             "total_crates": len(crates),
             "filled": filled,
             "underfilled": underfilled,
             "overfilled": overfilled,
             "empty": empty,
+            "not_counted": not_counted,
             "low_confidence": low_conf,
+            "pouches_counted_crates": counted_crates,
             "crate_pouches_sum": total_p,
+            "avg_pouches_per_crate": avg_pouches,
         }
 
     @staticmethod
@@ -604,8 +672,13 @@ class ShiftLogger:
                 writer.writerow([f"Underfilled Crates (<{exp_target})", cs["underfilled"]])
                 writer.writerow([f"Overfilled Crates (>{exp_target})", cs["overfilled"]])
                 writer.writerow([f"Empty Crates (0/{exp_target})", cs["empty"]])
+                writer.writerow(["Not Counted Crates (Pouch Detection Off)", cs["not_counted"]])
                 writer.writerow(["Low Confidence Crates (<3 frames)", cs["low_confidence"]])
                 writer.writerow(["Total Pouches Across Crates", cs["crate_pouches_sum"]])
+                writer.writerow([
+                    "Average Pouches per Crate (Counted Only)",
+                    f"{cs['avg_pouches_per_crate']:.1f}" if cs["avg_pouches_per_crate"] is not None else "N/A",
+                ])
                 writer.writerow(["Green Pouches", green_sum])
                 writer.writerow(["Orange Pouches", orange_sum])
                 writer.writerow(["Purple Pouches", purple_sum])
@@ -634,24 +707,47 @@ class ShiftLogger:
                     ])
                 else:
                     for c in crates:
-                        is_lc = int(c.get("low_confidence", 0) or 0) == 1
-                        lc_note = " [low confidence]" if is_lc else ""
-                        summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({c['fill_status'].lower()}){lc_note}"
-                        writer.writerow([
-                            c["crate_code"],
-                            c.get("shift_code") or "--",
-                            (c["timestamp"] or "").replace("T", " "),
-                            c["crate_type"],
-                            c["pouch_count"],
-                            c["expected_pouches"],
-                            c["fill_status"],
-                            c["pouch_green"],
-                            c["pouch_orange"],
-                            c["pouch_purple"],
-                            c["confidence"],
-                            "YES" if is_lc else "NO",
-                            summary_txt,
-                        ])
+                        st = self._effective_fill_status(c)
+                        if st == "NOT_COUNTED":
+                            writer.writerow([
+                                c["crate_code"],
+                                c.get("shift_code") or "--",
+                                (c["timestamp"] or "").replace("T", " "),
+                                c["crate_type"],
+                                "Not counted",
+                                c["expected_pouches"],
+                                "Not counted",
+                                "--",
+                                "--",
+                                "--",
+                                c["confidence"],
+                                "NO",
+                                f"In {c['crate_code']}, pouches were not counted (pouch detection off)",
+                            ])
+                        else:
+                            is_lc = int(c.get("low_confidence", 0) or 0) == 1
+                            lc_note = " [low confidence]" if is_lc else ""
+                            if st == "EMPTY":
+                                summary_txt = f"In {c['crate_code']}, crate was empty (0 pouches){lc_note}"
+                                status_cell = "Empty"
+                            else:
+                                summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({st.lower()}){lc_note}"
+                                status_cell = st
+                            writer.writerow([
+                                c["crate_code"],
+                                c.get("shift_code") or "--",
+                                (c["timestamp"] or "").replace("T", " "),
+                                c["crate_type"],
+                                c["pouch_count"],
+                                c["expected_pouches"],
+                                status_cell,
+                                c["pouch_green"],
+                                c["pouch_orange"],
+                                c["pouch_purple"],
+                                c["confidence"],
+                                "YES" if is_lc else "NO",
+                                summary_txt,
+                            ])
                 return buf.getvalue()
 
             if scope == "all":
@@ -671,6 +767,8 @@ class ShiftLogger:
                     "Underfilled Crates",
                     "Overfilled Crates",
                     "Empty Crates",
+                    "Not Counted Crates",
+                    "Avg Pouches/Crate",
                     "Total Pouches",
                     "Green Pouches",
                     "Orange Pouches",
@@ -682,11 +780,12 @@ class ShiftLogger:
                     audits = [
                         dict(r)
                         for r in conn.execute(
-                            "SELECT fill_status, pouch_count FROM crate_audits WHERE shift_id = ?",
+                            "SELECT fill_status, pouch_count, pouches_counted, low_confidence FROM crate_audits WHERE shift_id = ?",
                             (s["id"],),
                         ).fetchall()
                     ]
                     cs = self._compute_crate_summary(audits)
+                    avg_str = f"{cs['avg_pouches_per_crate']:.1f}" if cs["avg_pouches_per_crate"] is not None else "N/A"
                     writer.writerow([
                         s["id"],
                         s["shift_code"],
@@ -697,6 +796,8 @@ class ShiftLogger:
                         max(int(s["underfilled_alerts"]), cs["underfilled"]),
                         max(int(s["overfilled_alerts"]), cs["overfilled"]),
                         max(int(s["empty_trays"]), cs["empty"]),
+                        cs["not_counted"],
+                        avg_str,
                         s["total_pouches"],
                         s["pouch_green"],
                         s["pouch_orange"],
@@ -740,8 +841,13 @@ class ShiftLogger:
             writer.writerow([f"Underfilled Crates (<{exp_target})", cs["underfilled"]])
             writer.writerow([f"Overfilled Crates (>{exp_target})", cs["overfilled"]])
             writer.writerow([f"Empty Crates (0/{exp_target})", cs["empty"]])
+            writer.writerow(["Not Counted Crates (Pouch Detection Off)", cs["not_counted"]])
             writer.writerow(["Low Confidence Crates (<3 frames)", cs["low_confidence"]])
             writer.writerow(["Total Pouches Across Crates", cs["crate_pouches_sum"]])
+            writer.writerow([
+                "Average Pouches per Crate (Counted Only)",
+                f"{cs['avg_pouches_per_crate']:.1f}" if cs["avg_pouches_per_crate"] is not None else "N/A",
+            ])
             writer.writerow(["Tripwire Pouches Total", shift["total_pouches"]])
             writer.writerow([])
             writer.writerow([
@@ -763,23 +869,45 @@ class ShiftLogger:
                 writer.writerow(["--", "--", "--", 0, exp_target, "NO CRATES CROSSED YET", 0, 0, 0, 0, "NO", "No crates audited in this shift yet"])
             else:
                 for c in crates:
-                    is_lc = int(c.get("low_confidence", 0) or 0) == 1
-                    lc_note = " [low confidence]" if is_lc else ""
-                    summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({c['fill_status'].lower()}){lc_note}"
-                    writer.writerow([
-                        c["crate_code"],
-                        (c["timestamp"] or "").replace("T", " "),
-                        c["crate_type"],
-                        c["pouch_count"],
-                        c["expected_pouches"],
-                        c["fill_status"],
-                        c["pouch_green"],
-                        c["pouch_orange"],
-                        c["pouch_purple"],
-                        c["confidence"],
-                        "YES" if is_lc else "NO",
-                        summary_txt,
-                    ])
+                    st = self._effective_fill_status(c)
+                    if st == "NOT_COUNTED":
+                        writer.writerow([
+                            c["crate_code"],
+                            (c["timestamp"] or "").replace("T", " "),
+                            c["crate_type"],
+                            "Not counted",
+                            c["expected_pouches"],
+                            "Not counted",
+                            "--",
+                            "--",
+                            "--",
+                            c["confidence"],
+                            "NO",
+                            f"In {c['crate_code']}, pouches were not counted (pouch detection off)",
+                        ])
+                    else:
+                        is_lc = int(c.get("low_confidence", 0) or 0) == 1
+                        lc_note = " [low confidence]" if is_lc else ""
+                        if st == "EMPTY":
+                            summary_txt = f"In {c['crate_code']}, crate was empty (0 pouches){lc_note}"
+                            status_cell = "Empty"
+                        else:
+                            summary_txt = f"In {c['crate_code']}, there were {c['pouch_count']} pouches ({st.lower()}){lc_note}"
+                            status_cell = st
+                        writer.writerow([
+                            c["crate_code"],
+                            (c["timestamp"] or "").replace("T", " "),
+                            c["crate_type"],
+                            c["pouch_count"],
+                            c["expected_pouches"],
+                            status_cell,
+                            c["pouch_green"],
+                            c["pouch_orange"],
+                            c["pouch_purple"],
+                            c["confidence"],
+                            "YES" if is_lc else "NO",
+                            summary_txt,
+                        ])
 
         return buf.getvalue()
 
@@ -1012,12 +1140,15 @@ class ShiftLogger:
             if expected_pouches is not None
             else (crates[-1]["expected_pouches"] if crates else EXPECTED_POUCHES_DEFAULT)
         )
+        avg_disp = f"{cs['avg_pouches_per_crate']:.1f}" if cs["avg_pouches_per_crate"] is not None else "N/A"
         kpi_hdr = [
             "TOTAL CRATES",
-            f"FILLED ({exp_target}/{exp_target})",
-            f"UNDERFILLED (<{exp_target})",
-            f"OVERFILLED (>{exp_target})",
-            "EMPTY CRATES",
+            f"FILLED ({exp_target})",
+            f"UNDER (<{exp_target})",
+            f"OVER (>{exp_target})",
+            "EMPTY",
+            "NOT COUNTED",
+            "AVG / CRATE",
             "TOTAL POUCHES",
         ]
         kpi_vals = [
@@ -1026,23 +1157,27 @@ class ShiftLogger:
             str(cs["underfilled"]),
             str(cs["overfilled"]),
             str(cs["empty"]),
+            str(cs["not_counted"]),
+            avg_disp,
             str(cs["crate_pouches_sum"] if cs["total_crates"] > 0 else shift_dict.get("total_pouches", 0)),
         ]
-        kpi_tbl = Table([kpi_hdr, kpi_vals], colWidths=[usable_w / 6.0] * 6)
+        kpi_tbl = Table([kpi_hdr, kpi_vals], colWidths=[usable_w / 8.0] * 8)
         kpi_tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), C_SURFACE),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 0), (-1, 0), 7),
+            ("FONTSIZE", (0, 0), (-1, 0), 6.5),
             ("ALIGN", (0, 0), (-1, -1), "CENTER"),
             ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 1), (-1, 1), 13),
+            ("FONTSIZE", (0, 1), (-1, 1), 12),
             ("TEXTCOLOR", (0, 1), (0, 1), C_OBSIDIAN),
             ("TEXTCOLOR", (1, 1), (1, 1), C_PASS),
             ("TEXTCOLOR", (2, 1), (2, 1), C_WARN),
             ("TEXTCOLOR", (3, 1), (3, 1), C_FAIL),
             ("TEXTCOLOR", (4, 1), (4, 1), C_TEXT_MUTED),
-            ("TEXTCOLOR", (5, 1), (5, 1), C_GOOSE_AZURE),
+            ("TEXTCOLOR", (5, 1), (5, 1), C_TEXT_MUTED),
+            ("TEXTCOLOR", (6, 1), (6, 1), C_OBSIDIAN),
+            ("TEXTCOLOR", (7, 1), (7, 1), C_GOOSE_AZURE),
             ("BOX", (0, 0), (-1, -1), 0.75, C_BORDER),
             ("INNERGRID", (0, 0), (-1, -1), 0.4, C_BORDER),
             ("TOPPADDING", (0, 0), (-1, -1), 6),
@@ -1112,21 +1247,45 @@ class ShiftLogger:
             table_data.append(["--", "--", f"0/{exp_target}", "PENDING", "0", "0", "0", empty_msg])
         else:
             for idx, c in enumerate(display_crates, start=1):
-                st = c["fill_status"]
+                st = self._effective_fill_status(c)
                 is_lc = int(c.get("low_confidence", 0) or 0) == 1
                 ts_short = (c["timestamp"] or "").replace("T", " ")
-                lc_suffix = " [LOW CONF]" if is_lc else ""
-                remark = f"Crate {c['crate_seq']:04d}: {c['pouch_count']} pouches ({st.lower()}){lc_suffix}"
-                table_data.append([
-                    c["crate_code"],
-                    ts_short,
-                    f"{c['pouch_count']} / {c['expected_pouches']}",
-                    f"{st}*" if is_lc else st,
-                    str(c["pouch_green"]),
-                    str(c["pouch_orange"]),
-                    str(c["pouch_purple"]),
-                    remark,
-                ])
+                if st == "NOT_COUNTED":
+                    table_data.append([
+                        c["crate_code"],
+                        ts_short,
+                        "Not counted",
+                        "Not counted",
+                        "-",
+                        "-",
+                        "-",
+                        f"Crate {c['crate_seq']:04d}: pouches not counted (detection off)",
+                    ])
+                elif st == "EMPTY":
+                    lc_suffix = " [LOW CONF]" if is_lc else ""
+                    table_data.append([
+                        c["crate_code"],
+                        ts_short,
+                        f"0 / {c['expected_pouches']}",
+                        "Empty*" if is_lc else "Empty",
+                        "0",
+                        "0",
+                        "0",
+                        f"Crate {c['crate_seq']:04d}: empty crate (0 pouches){lc_suffix}",
+                    ])
+                else:
+                    lc_suffix = " [LOW CONF]" if is_lc else ""
+                    remark = f"Crate {c['crate_seq']:04d}: {c['pouch_count']} pouches ({st.lower()}){lc_suffix}"
+                    table_data.append([
+                        c["crate_code"],
+                        ts_short,
+                        f"{c['pouch_count']} / {c['expected_pouches']}",
+                        f"{st}*" if is_lc else st,
+                        str(c["pouch_green"]),
+                        str(c["pouch_orange"]),
+                        str(c["pouch_purple"]),
+                        remark,
+                    ])
                 if idx % 2 == 0:
                     row_styles.append(("BACKGROUND", (0, idx), (-1, idx), C_ROW_ALT))
                 if st == "FILLED":
@@ -1264,6 +1423,7 @@ class CrateAuditRetryQueue:
             "confidence": float(event.get("confidence", 0.0)),
             "expected_pouches": int(event.get("expected_pouches", EXPECTED_POUCHES_DEFAULT)),
             "low_confidence": bool(event.get("low_confidence", False)),
+            "pouches_counted": event.get("pouches_counted", True),
             "queued_at": now_iso,
             "attempts": int(event.get("attempts", 1)),
         }
@@ -1322,6 +1482,7 @@ class CrateAuditRetryQueue:
                         confidence=head.get("confidence", 0.0),
                         expected_pouches=head.get("expected_pouches", EXPECTED_POUCHES_DEFAULT),
                         low_confidence=bool(head.get("low_confidence", False)),
+                        pouches_counted=head.get("pouches_counted", True),
                     )
                     last_saved = saved
                     flushed += 1

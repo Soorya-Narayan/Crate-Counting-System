@@ -499,6 +499,7 @@ def persist_crossed_crate_event(ev: Dict[str, Any]) -> bool:
             confidence=ev["confidence"],
             expected_pouches=ev["expected_pouches"],
             low_confidence=ev["low_confidence"],
+            pouches_counted=ev.get("pouches_counted", True),
         )
         reconcile_totals_from_db()
         return True

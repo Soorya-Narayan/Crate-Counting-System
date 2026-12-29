@@ -527,12 +527,34 @@ document.addEventListener('DOMContentLoaded', () => {
     // =========================================================================
     // LIVE MONITOR RENDERERS (Strict Single-Record Data Integrity)
     // =========================================================================
+    const FETCH_TIMEOUT_MS = 3000;
+    const CONNECTION_LOST_MS = 5000;
+
     let lastKnownShiftId = null;
     let lastKnownShiftCrates = null;
     let lastGoodFrameAt = null;
+    let lastSuccessfulStatusAt = Date.now();
     let consecutiveStatusFailures = 0;
     let isConnectionLost = false;
     let videoStreamErrored = false;
+
+    async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+        const controller = new AbortController();
+        const timerId = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            return await fetch(url, { ...options, signal: controller.signal });
+        } finally {
+            clearTimeout(timerId);
+        }
+    }
+
+    function markConnectionLostIfStale() {
+        if (!isConnectionLost && (Date.now() - lastSuccessfulStatusAt) >= CONNECTION_LOST_MS) {
+            dismissBootSplash();
+            isConnectionLost = true;
+            renderCameraAndSystemStatus({});
+        }
+    }
 
     function parseValidExpected(raw) {
         if (raw === null || raw === undefined || raw === '') return null;
@@ -593,8 +615,24 @@ document.addEventListener('DOMContentLoaded', () => {
         const counted = Number(record.pouch_count || 0);
         const expected = parseValidExpected(record.expected_pouches);
         const isLowConf = Number(record.low_confidence || 0) === 1;
+        const fillStatus = String(record.fill_status || '').toUpperCase();
+        const isNotCounted = (
+            record.pouches_counted === 0 ||
+            record.pouches_counted === false ||
+            fillStatus === 'NOT_COUNTED'
+        );
 
         lastCrateNumber.textContent = seqNum;
+
+        // Pouch detection was off when this crate crossed: neutral "Not counted"
+        if (isNotCounted) {
+            lastCrateCard.classList.add('state-neutral');
+            lastCrateHeadline.textContent = 'Not counted';
+            lastCrateHeadline.classList.add('is-check');
+            lastCrateDetail.textContent = 'Pouch detection was off';
+            renderPouchBlocks(0, null);
+            return;
+        }
 
         // Low-confidence crate takes precedence: show "Check count" instead of "Full" or "Short by N"
         if (isLowConf) {
@@ -605,6 +643,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? `${counted} of ${expected} pouches \u00b7 Low confidence`
                 : `${counted} pouches \u00b7 Low confidence`;
             renderPouchBlocks(counted, expected);
+            return;
+        }
+
+        // Detection on (or legacy) with 0 pouches: neutral "Empty", never "Short by 22"
+        if (counted === 0 || fillStatus === 'EMPTY') {
+            lastCrateCard.classList.add('state-neutral');
+            lastCrateHeadline.textContent = 'Empty';
+            lastCrateDetail.textContent = expected !== null
+                ? `0 of ${expected} pouches counted`
+                : '0 pouches counted';
+            renderPouchBlocks(0, null);
             return;
         }
 
@@ -669,13 +718,28 @@ document.addEventListener('DOMContentLoaded', () => {
             const counted = Number(c.pouch_count || 0);
             const expected = parseValidExpected(c.expected_pouches);
             const isLowConf = Number(c.low_confidence || 0) === 1;
+            const fillStatus = String(c.fill_status || '').toUpperCase();
+            const isNotCounted = (
+                c.pouches_counted === 0 ||
+                c.pouches_counted === false ||
+                fillStatus === 'NOT_COUNTED'
+            );
             const seqLabel = c.crate_seq !== undefined && c.crate_seq !== null ? `#${c.crate_seq}` : (c.crate_code || 'Crate');
 
             let cls = 'crate-tile';
+            let tileLabel = String(counted);
             let statusDesc = '';
-            if (isLowConf) {
+            if (isNotCounted) {
+                cls += ' is-not-counted';
+                tileLabel = 'Not counted';
+                statusDesc = 'Not counted (pouch detection was off)';
+            } else if (isLowConf) {
                 cls += ' is-check';
                 statusDesc = expected !== null ? `Check count (${counted} of ${expected}, low confidence)` : `Check count (${counted}, low confidence)`;
+            } else if (counted === 0 || fillStatus === 'EMPTY') {
+                cls += ' is-empty-crate';
+                tileLabel = 'Empty';
+                statusDesc = expected !== null ? `Empty (0 of ${expected})` : 'Empty (0 pouches)';
             } else if (expected === null) {
                 cls += ' is-unknown';
                 statusDesc = `${counted} pouches (no expected count stored)`;
@@ -689,7 +753,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             tile.className = cls;
-            tile.textContent = String(counted);
+            tile.textContent = tileLabel;
             tile.title = `${seqLabel}: ${statusDesc}`;
             tile.setAttribute('aria-label', `${seqLabel}, ${statusDesc}`);
             frag.appendChild(tile);
@@ -850,18 +914,24 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        // 4. This Shift Card (take crates AND pouches strictly from the SAME source: active_shift)
+        // 4. This Shift Card (take crates AND pouches strictly from the SAME source: active_shift;
+        // exclude crates saved with pouch detection off from the average)
         const sh = data.active_shift || null;
         if (sh) {
             const crates = Number(sh.total_crates || 0);
             const pouches = Number(sh.total_pouches || 0);
             const lowConf = Number(sh.low_confidence_crates || 0);
+            const hasCountedBreakdown = typeof sh.pouches_counted_crates === 'number';
+            const avgDenom = hasCountedBreakdown ? Number(sh.pouches_counted_crates) : crates;
+            const avgNumer = (hasCountedBreakdown && typeof sh.pouches_in_counted_crates === 'number')
+                ? Number(sh.pouches_in_counted_crates)
+                : pouches;
 
             if (shiftCratesBig) shiftCratesBig.textContent = crates.toLocaleString();
             if (shiftPouchesBig) shiftPouchesBig.textContent = pouches.toLocaleString();
             if (shiftAverageVal) {
-                shiftAverageVal.textContent = crates > 0
-                    ? `${(pouches / crates).toFixed(1)} of ${expectedPouches}`
+                shiftAverageVal.textContent = avgDenom > 0
+                    ? `${(avgNumer / avgDenom).toFixed(1)} of ${expectedPouches}`
                     : '\u2014';
             }
             if (lowConfCratesCount) lowConfCratesCount.textContent = lowConf.toLocaleString();
@@ -1061,7 +1131,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (summaryFetchInFlight) return;
         summaryFetchInFlight = true;
         try {
-            const res = await fetch('/api/shift/summary', { cache: 'no-store' });
+            const res = await fetchWithTimeout('/api/shift/summary', { cache: 'no-store' }, FETCH_TIMEOUT_MS);
             if (!res.ok) return;
             const d = await res.json();
 
@@ -1104,28 +1174,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function fetchStatus() {
         try {
-            const res = await fetch('/api/status', { cache: 'no-store' });
+            const res = await fetchWithTimeout('/api/status', { cache: 'no-store' }, FETCH_TIMEOUT_MS);
             if (!res.ok) {
                 consecutiveStatusFailures += 1;
-                if (consecutiveStatusFailures >= 2) {
-                    isConnectionLost = true;
-                    renderCameraAndSystemStatus({});
-                }
+                markConnectionLostIfStale();
                 return;
             }
             const data = await res.json();
-            if (consecutiveStatusFailures >= 2) {
-                refreshActiveStreams();
-            }
+            const wasLost = isConnectionLost;
+            lastSuccessfulStatusAt = Date.now();
             consecutiveStatusFailures = 0;
             isConnectionLost = false;
+            if (wasLost) {
+                refreshActiveStreams();
+            }
             updateUI(data);
         } catch (err) {
             consecutiveStatusFailures += 1;
-            if (consecutiveStatusFailures >= 2) {
-                isConnectionLost = true;
-                renderCameraAndSystemStatus({});
-            }
+            markConnectionLostIfStale();
             console.error('Error fetching telemetry:', err);
         }
     }
@@ -1887,9 +1953,10 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
 
-    // Initial load & polling loops
+    // Initial load, polling loops, and 5s connection-lost watchdog
     fetchShiftSummary();
     setInterval(fetchShiftSummary, 5000);
+    setInterval(markConnectionLostIfStale, 500);
 
     let isFetching = false;
     async function pollTelemetryLoop() {

@@ -238,12 +238,18 @@ def build_daily_report_email(
     underfilled = int(summary.get("underfilled", 0))
     overfilled = int(summary.get("overfilled", 0))
     empty = int(summary.get("empty", 0))
+    not_counted = int(summary.get("not_counted", 0))
     low_conf = int(summary.get("low_confidence", 0))
     total_pouches = int(summary.get("total_pouches", 0))
     green = int(summary.get("pouch_green", 0))
     orange = int(summary.get("pouch_orange", 0))
     purple = int(summary.get("pouch_purple", 0))
-    pass_rate = (100.0 * filled / total_crates) if total_crates > 0 else 0.0
+    counted_crates = int(summary.get("pouches_counted_crates", max(0, total_crates - not_counted)))
+    pass_rate = (100.0 * filled / counted_crates) if counted_crates > 0 else 0.0
+    avg_val = summary.get("avg_pouches_per_crate")
+    if avg_val is None and counted_crates > 0:
+        avg_val = round(total_pouches / counted_crates, 1)
+    avg_disp = f"{float(avg_val):.1f} of {expected_pouches}" if avg_val is not None else "N/A"
 
     period_from = start_ts.replace("T", " ")
     period_to = end_ts.replace("T", " ")
@@ -258,7 +264,9 @@ def build_daily_report_email(
         f"Underfilled (<{expected_pouches})    : {underfilled:,}\n"
         f"Overfilled (>{expected_pouches})     : {overfilled:,}\n"
         f"Empty Crates         : {empty:,}\n"
+        f"Not Counted (Off)    : {not_counted:,}\n"
         f"Low Confidence       : {low_conf:,}\n"
+        f"Average / Crate      : {avg_disp}\n"
         f"Total Pouches        : {total_pouches:,}\n"
         f"  - Green Pouches    : {green:,}\n"
         f"  - Orange Pouches   : {orange:,}\n"
@@ -288,7 +296,9 @@ def build_daily_report_email(
           <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;color:#15803d;">Filled ({expected_pouches}/{expected_pouches})</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;color:#15803d;font-weight:700;">{filled:,} ({pass_rate:.1f}%)</td></tr>
           <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;color:#b45309;">Underfilled (&lt;{expected_pouches})</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;color:#b45309;">{underfilled:,}</td></tr>
           <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;color:#be123c;">Overfilled (&gt;{expected_pouches})</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;color:#be123c;">{overfilled:,}</td></tr>
-          <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;">Empty Crates / Low Confidence</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;">{empty:,} / {low_conf:,}</td></tr>
+          <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;">Empty Crates / Not Counted (Off)</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;">{empty:,} / {not_counted:,}</td></tr>
+          <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;">Low Confidence Crates</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;">{low_conf:,}</td></tr>
+          <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;">Average Pouches / Counted Crate</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;font-weight:600;">{avg_disp}</td></tr>
           <tr style="background:#f8fafc;"><td style="padding:8px 10px;border:1px solid #cbd5e1;"><strong>Total Pouches Counted</strong></td><td style="text-align:right;padding:8px 10px;border:1px solid #cbd5e1;font-weight:700;color:#0284c7;">{total_pouches:,}</td></tr>
           <tr><td style="padding:7px 10px;border:1px solid #e2e8f0;">Green / Orange / Purple Pouches</td><td style="text-align:right;padding:7px 10px;border:1px solid #e2e8f0;">{green:,} / {orange:,} / {purple:,}</td></tr>
         </table>
@@ -690,11 +700,14 @@ class DailyEmailReporter:
             "underfilled": cs["underfilled"],
             "overfilled": cs["overfilled"],
             "empty": cs["empty"],
+            "not_counted": cs["not_counted"],
             "low_confidence": cs["low_confidence"],
+            "pouches_counted_crates": cs["pouches_counted_crates"],
+            "avg_pouches_per_crate": cs["avg_pouches_per_crate"],
             "total_pouches": cs["crate_pouches_sum"],
-            "pouch_green": sum(int(c.get("pouch_green", 0) or 0) for c in crates),
-            "pouch_orange": sum(int(c.get("pouch_orange", 0) or 0) for c in crates),
-            "pouch_purple": sum(int(c.get("pouch_purple", 0) or 0) for c in crates),
+            "pouch_green": sum(int(c.get("pouch_green", 0) or 0) for c in crates if c.get("pouches_counted") != 0),
+            "pouch_orange": sum(int(c.get("pouch_orange", 0) or 0) for c in crates if c.get("pouches_counted") != 0),
+            "pouch_purple": sum(int(c.get("pouch_purple", 0) or 0) for c in crates if c.get("pouches_counted") != 0),
         }
 
     def send_range_report_now(

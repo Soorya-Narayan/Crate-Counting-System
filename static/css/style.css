@@ -79,8 +79,9 @@
 }
 
 html, body {
-    height: 100%;
-    overflow: hidden;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
     background-color: var(--bg-page);
     color: var(--text-primary);
     font-family: var(--font-text);
@@ -188,9 +189,8 @@ button, input, select, textarea {
 .app-layout {
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    min-height: 100vh;
     width: 100%;
-    overflow: hidden;
     background: var(--bg-page);
 }
 
@@ -363,16 +363,15 @@ button, input, select, textarea {
    MAIN CONTENT & VIEW SWITCHING
    ========================================================================== */
 .main-content {
-    flex: 1;
+    flex: 1 0 auto;
     min-height: 0;
-    overflow: hidden;
     display: flex;
     flex-direction: column;
 }
 
 .view-pane {
     display: none;
-    flex: 1;
+    flex: 1 0 auto;
     min-height: 0;
     width: 100%;
 }
@@ -383,16 +382,15 @@ button, input, select, textarea {
 }
 
 /* ==========================================================================
-   VIEW 1: LIVE MONITOR (Zero-Scroll at 1440x980 and 1920x1080)
+   VIEW 1: LIVE MONITOR (Zero-Scroll at 1440x980 & 1920x1080; Scrolls Safely on Short Windows)
    ========================================================================== */
 .monitor-shell {
-    flex: 1;
+    flex: 1 0 auto;
     min-height: 0;
     display: flex;
     flex-direction: column;
     gap: var(--gap-main);
     padding: 20px 24px 16px 24px;
-    overflow: hidden;
 }
 
 /* Dim stale numbers when /api/status connection is lost */
@@ -438,17 +436,18 @@ button, input, select, textarea {
 
 /* Main Row: Camera Feed (~2/3) + 420px Right Column */
 .monitor-main-row {
-    flex: 1;
+    flex: 1 0 auto;
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) 420px;
     gap: var(--gap-main);
+    align-items: stretch;
 }
 
 /* Camera Feed Card */
 .camera-stage {
     position: relative;
-    min-height: 0;
+    min-height: 360px;
     width: 100%;
     height: 100%;
     background: #06090C;
@@ -461,6 +460,8 @@ button, input, select, textarea {
 }
 
 .camera-feed-img {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     object-fit: contain;
@@ -522,13 +523,14 @@ button, input, select, textarea {
     display: flex;
     flex-direction: column;
     gap: var(--gap-main);
-    min-height: 0;
+    min-width: 0;
 }
 
 .hmi-card {
     background: var(--bg-card);
     border: 1px solid var(--divider);
     border-radius: var(--radius-card);
+    min-width: 0;
 }
 
 .card-title {
@@ -550,15 +552,16 @@ button, input, select, textarea {
     color: var(--text-secondary);
 }
 
-/* 1. LAST CRATE CARD (Most Prominent) */
+/* 1. LAST CRATE CARD (Most Prominent — never clips or overflows) */
 .last-crate-card {
-    flex: 1;
-    min-height: 0;
-    padding: 22px 24px;
+    flex: 1 0 auto;
+    padding: 20px 20px;
     display: flex;
     flex-direction: column;
     justify-content: center;
     gap: 12px;
+    min-width: 0;
+    overflow: hidden;
 }
 
 .last-crate-card.state-fault {
@@ -584,21 +587,25 @@ button, input, select, textarea {
     align-items: baseline;
     justify-content: space-between;
     gap: 12px;
+    min-width: 0;
 }
 
 .last-crate-number {
     font-size: 18px;
     font-weight: 600;
     color: var(--text-secondary);
+    flex-shrink: 0;
 }
 
 .last-crate-headline {
     font-family: var(--font-display);
-    font-size: 84px;
+    font-size: 78px;
     font-weight: 700;
-    line-height: 0.96;
-    letter-spacing: -0.01em;
+    line-height: 0.98;
+    letter-spacing: -0.02em;
     color: var(--text-primary);
+    max-width: 100%;
+    overflow-wrap: break-word;
 }
 
 .last-crate-headline.is-waiting {
@@ -617,6 +624,7 @@ button, input, select, textarea {
     font-size: 20px;
     font-weight: 500;
     color: var(--text-secondary);
+    overflow-wrap: break-word;
 }
 
 /* Quantity indicator blocks (one small block per expected pouch) */
@@ -814,6 +822,28 @@ button, input, select, textarea {
 .crate-tile.is-unknown {
     background: var(--bg-tile);
     color: var(--text-secondary);
+}
+
+.crate-tile.is-not-counted {
+    background: var(--bg-tile);
+    color: var(--text-secondary);
+    font-family: var(--font-display);
+    font-size: 10.5px;
+    line-height: 1.05;
+    text-align: center;
+    padding: 2px;
+    white-space: normal;
+    word-break: keep-all;
+}
+
+.crate-tile.is-empty-crate {
+    background: var(--bg-tile);
+    color: var(--text-secondary);
+    font-family: var(--font-display);
+    font-size: 12px;
+    line-height: 1.05;
+    text-align: center;
+    padding: 2px;
 }
 
 .crate-tile.is-slot-empty {
@@ -1529,28 +1559,251 @@ button, input, select, textarea {
 }
 
 /* ==========================================================================
-   RESPONSIVE: STACK COLUMNS BELOW 1000px WIDE
+   SHORT / COMPACT DESKTOP WINDOWS (1440x900, 1366x768, 1280x720, 1160x773)
+   Tightens spacing and scales headlines so Last crate never overflows.
+   Page scrolls cleanly if unlocked bar + DB error banner exceed viewport height.
+   ========================================================================== */
+@media (max-width: 1360px), (max-height: 920px) {
+    .app-header {
+        padding: 8px 20px;
+        gap: 14px;
+    }
+
+    .header-left,
+    .header-right {
+        gap: 14px;
+    }
+
+    .monitor-shell {
+        gap: 14px;
+        padding: 14px 20px 12px 20px;
+    }
+
+    .monitor-main-row {
+        gap: 14px;
+    }
+
+    .decision-column {
+        gap: 14px;
+    }
+
+    .unlocked-controls-bar {
+        padding: 8px 14px;
+    }
+
+    .last-crate-card {
+        padding: 16px 20px;
+        gap: 8px;
+    }
+
+    .last-crate-headline {
+        font-size: 64px;
+    }
+
+    .last-crate-headline.is-check {
+        font-size: 52px;
+    }
+
+    .last-crate-detail {
+        font-size: 18px;
+    }
+
+    .pouch-blocks-row {
+        margin-top: 4px;
+    }
+
+    .pouch-block {
+        height: 18px;
+    }
+
+    .crate-in-view-card {
+        padding: 14px 20px;
+    }
+
+    .crate-in-view-value {
+        font-size: 40px;
+    }
+
+    .shift-summary-card {
+        padding: 14px 20px;
+        gap: 10px;
+    }
+
+    .shift-big-num {
+        font-size: 40px;
+    }
+
+    .shift-avg-row {
+        padding-top: 10px;
+    }
+
+    .last-20-card {
+        padding: 10px 16px;
+        gap: 14px;
+    }
+
+    .last-20-tiles {
+        gap: 6px;
+    }
+
+    .crate-tile {
+        height: 40px;
+        font-size: 18px;
+    }
+
+    .app-footer {
+        padding: 8px 20px;
+    }
+}
+
+@media (max-width: 1280px), (max-height: 800px) {
+    .monitor-shell {
+        gap: 12px;
+        padding: 12px 18px 10px 18px;
+    }
+
+    .monitor-main-row {
+        grid-template-columns: minmax(0, 1fr) 370px;
+        gap: 12px;
+    }
+
+    .decision-column {
+        gap: 12px;
+    }
+
+    .camera-stage {
+        min-height: 300px;
+    }
+
+    .last-crate-card {
+        padding: 14px 18px;
+        gap: 6px;
+    }
+
+    .last-crate-headline {
+        font-size: 56px;
+    }
+
+    .last-crate-headline.is-check {
+        font-size: 46px;
+    }
+
+    .last-crate-headline.is-waiting {
+        font-size: 26px;
+    }
+
+    .last-crate-detail {
+        font-size: 16px;
+    }
+
+    .pouch-block {
+        height: 16px;
+    }
+
+    .crate-in-view-card {
+        padding: 12px 18px;
+    }
+
+    .crate-in-view-value {
+        font-size: 36px;
+    }
+
+    .shift-summary-card {
+        padding: 12px 18px;
+        gap: 8px;
+    }
+
+    .shift-big-num {
+        font-size: 36px;
+    }
+
+    .shift-avg-row {
+        padding-top: 8px;
+    }
+
+    .last-20-meta {
+        min-width: 132px;
+    }
+
+    .last-20-tiles {
+        grid-template-columns: repeat(20, minmax(32px, 1fr));
+        gap: 5px;
+    }
+
+    .crate-tile {
+        height: 38px;
+        font-size: 17px;
+    }
+
+    .crate-tile.is-not-counted {
+        font-size: 9.5px;
+    }
+
+    .crate-tile.is-empty-crate {
+        font-size: 11px;
+    }
+}
+
+/* ==========================================================================
+   RESPONSIVE: STACK COLUMNS & CLEAN WRAPPED HEADER BELOW 1000px WIDE
    ========================================================================== */
 @media (max-width: 1000px) {
-    html, body {
-        overflow: auto;
-        height: auto;
-    }
-
-    .app-layout {
-        height: auto;
-        min-height: 100vh;
-        overflow: visible;
-    }
-
-    .main-content,
-    .monitor-shell {
-        overflow: visible;
-    }
-
     .app-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 12px 16px;
+    }
+
+    .header-left {
         flex-wrap: wrap;
-        gap: 12px;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 16px;
+        width: 100%;
+    }
+
+    .brand-group {
+        flex-wrap: wrap;
+        align-items: center;
+        row-gap: 8px;
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .plant-label {
+        white-space: normal;
+        overflow-wrap: break-word;
+        line-height: 1.25;
+    }
+
+    .nav-tabs {
+        margin-left: 0;
+        flex-shrink: 0;
+    }
+
+    .header-right {
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 14px;
+        width: 100%;
+        padding-top: 10px;
+        border-top: 1px solid var(--divider);
+    }
+
+    .system-status-text {
+        white-space: normal;
+    }
+
+    .clock-display {
+        min-width: auto;
+        text-align: left;
+    }
+
+    .monitor-shell {
+        padding: 14px 16px;
+        gap: 14px;
     }
 
     .monitor-main-row {
@@ -1559,6 +1812,7 @@ button, input, select, textarea {
 
     .camera-stage {
         aspect-ratio: 4 / 3;
+        min-height: 220px;
         height: auto;
     }
 
@@ -1568,21 +1822,50 @@ button, input, select, textarea {
     }
 
     .last-20-tiles {
-        grid-template-columns: repeat(10, minmax(36px, 1fr));
+        grid-template-columns: repeat(10, minmax(0, 1fr));
+        gap: 6px;
     }
 
     .monitor-bottom-row {
         flex-direction: column;
         align-items: flex-start;
+        gap: 12px;
+    }
+
+    .bottom-actions {
+        flex-wrap: wrap;
     }
 
     .options-grid {
         grid-template-columns: 1fr;
         grid-template-rows: auto;
         overflow: visible;
+        padding: 14px 16px;
     }
 
     .shift-kpi-strip {
         grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+@media (max-width: 600px) {
+    .last-20-tiles {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+
+    .last-crate-headline {
+        font-size: 48px;
+    }
+
+    .last-crate-headline.is-check {
+        font-size: 40px;
+    }
+
+    .app-footer {
+        padding: 10px 16px;
+    }
+
+    .footer-credits {
+        row-gap: 8px;
     }
 }
