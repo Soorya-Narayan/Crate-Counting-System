@@ -8,20 +8,24 @@ Developed and deployed by **Goose Industrial Solutions**, powered by **MEXai**.
 
 ## Live Plant Deployment & HMI Screenshots
 
-### Live Operator HMI — Milma Kottayam Dairy Plant
-*Real-time Baumer VCXG.2-32C GigE Vision feed running on Raspberry Pi 5 + Hailo-8L 13 TOPS NPU (`5.0 ms` exposure, `WB: LOCKED · Line 1 - Dairy LED`, Supervisor PIN locked, SQLite WAL persistence).*
+### Live Operator HMI — Milma Kottayam Dairy, Line 1
+*1-second decision conveyor HMI running live on Raspberry Pi 5 + Hailo-8L 13 TOPS NPU (`Baumer VCXG.2-32C`, `5.0 ms` exposure, `WB: Locked · Line 1 - Dairy LED`, offline Barlow typography, clean display-only overlay, real SQLite WAL `Last 20 crates` audit strip, and Supervisor PIN lock).*
 
 ![Vision Live Operator HMI at Milma Kottayam](docs/assets/kottayam_live_dashboard.jpg)
 
-### Live 22-Pouch Crate Tripwire & Per-Crate Colour Consensus
-*Simultaneous multi-crate ByteTrack tracking (`85%–88%` crate confidence), laser tripwire crossing flash, and per-crate majority colour consensus eliminating shadowed/white-side-up misclassifications.*
+### Live Full-Crate State & Clean Conveyor Detection Overlay
+*Neutral dark card for full crates (`22 of 22 pouches counted`), fault red reserved strictly for short/overfilled crates, and clean display-only video overlay (`Detection details` toggle available in Options).*
 
-| Live 22-Pouch Conveyor Detections | Multi-Crate Conveyor Audit HMI |
+| Live Full-Crate Monitor (`22/22`) | Clean 22-Pouch Conveyor Overlay |
 | :---: | :---: |
-| ![Live 22-Pouch Conveyor Detections](docs/assets/kottayam_live_22pouch_detections.jpg) | ![Multi-Crate Conveyor Audit HMI](docs/assets/kottayam_live_dashboard_multi_crate.jpg) |
+| ![Live Full-Crate Monitor](docs/assets/kottayam_live_dashboard_full.jpg) | ![Clean 22-Pouch Conveyor Overlay](docs/assets/kottayam_live_22pouch_detections.jpg) |
 
-### Vision HMI Overview
-![Vision HMI Showcase](docs/assets/vision_hmi_poster.jpg)
+### Options, Calibration, Shift History & Mobile Responsive View
+*Supervisor-protected optical/white-balance calibration, custom date/time range PDF & CSV exports, and zero-overlap mobile layout below 1000 px.*
+
+| Options, Calibration & Shift Audit Log | Mobile Responsive HMI (`390×844`) |
+| :---: | :---: |
+| ![Options and Shift Log](docs/assets/kottayam_live_options.jpg) | ![Mobile Responsive HMI](docs/assets/kottayam_live_mobile.jpg) |
 
 ---
 
