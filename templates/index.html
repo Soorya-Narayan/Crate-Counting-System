@@ -3,155 +3,167 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Vision | Goose Industrial Solutions Pvt Ltd</title>
-    <!-- Fully offline-safe local CSS (system iOS/SF Pro & Linux sans-serif font stack; no external CDN calls) -->
-    <link rel="stylesheet" href="/static/css/style.css?v=3.0">
+    <title>Vision | Milma Kottayam Dairy, Line 1</title>
+    <!-- Fully offline-safe local CSS & bundled Barlow fonts (no external CDN calls) -->
+    <link rel="stylesheet" href="/static/css/style.css?v=4.0">
 </head>
 <body>
-    <!-- Minimalist Industrial Boot / Refresh Splash Screen -->
-    <div id="bootSplash" class="boot-splash" aria-label="Loading">
+    <!-- Minimalist Boot / Refresh Loading Screen -->
+    <div id="bootSplash" class="boot-splash" aria-label="Loading Vision">
         <div class="boot-splash-inner">
             <div class="boot-logos">
-                <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions" class="boot-logo boot-logo-goose">
+                <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions" class="boot-logo">
                 <span class="boot-sep" aria-hidden="true"></span>
-                <img src="/static/img/mexai_logo.png" alt="MEXai" class="boot-logo boot-logo-mexai">
+                <img src="/static/img/mexai_logo.png" alt="MEXai" class="boot-logo">
                 <span class="boot-sep" aria-hidden="true"></span>
-                <img src="/static/img/milma_client_logo.png?v=2.2" alt="Milma" class="boot-logo boot-logo-milma">
+                <img src="/static/img/milma_client_logo.png?v=2.2" alt="Milma" class="boot-logo">
             </div>
             <div class="boot-progress-track">
                 <div class="boot-progress-bar"></div>
             </div>
-            <div class="boot-version font-mono">VISION v2.1.0 &middot; MODEL YOLOv8s-HEF v2.0</div>
+            <div class="boot-version tabular">Vision v2.2.0 &middot; Milma Kottayam Dairy, Line 1</div>
         </div>
     </div>
 
-    <!-- Top Signature Goose + MEXai Spectrum Rail -->
-    <div class="brand-spectrum-rail"></div>
-
     <div class="app-layout">
-        <!-- Industrial HMI Navbar -->
+        <!-- Critical Database Persistence Fault Banner (only visible when db_write_error is true) -->
+        <div id="dbErrorBanner" class="db-error-banner hidden" role="alert">
+            <span id="dbErrorBannerText">Counts are not being saved</span>
+        </div>
+
+        <!-- Industrial Header -->
         <header class="app-header">
             <div class="header-left">
-                <div class="brand-lockup">
-                    <h1 class="brand-title">Vision</h1>
-                    <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions Pvt Ltd" class="logo goose-brand-logo">
-                    <span class="brand-sep" aria-hidden="true"></span>
-                    <img src="/static/img/mexai_logo.png" alt="MEXai" class="logo mexai-brand-logo">
-                    <span class="brand-sep" aria-hidden="true"></span>
-                    <img src="/static/img/milma_client_logo.png?v=2.2" alt="Milma" class="logo milma-brand-logo">
+                <div class="brand-group">
+                    <span class="brand-wordmark">Vision</span>
+                    <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions logo" class="header-logo header-logo-goose">
+                    <span class="header-divider" aria-hidden="true"></span>
+                    <img src="/static/img/milma_client_logo.png?v=2.2" alt="Milma logo" class="header-logo header-logo-milma">
+                    <span class="plant-label">Milma Kottayam Dairy, Line 1</span>
                 </div>
 
-                <!-- Primary Navigation Tabs -->
                 <nav class="nav-tabs" aria-label="Dashboard views">
-                    <button id="btnNavMonitor" class="nav-tab active" data-view="monitor">Live Monitor</button>
-                    <button id="btnNavOptions" class="nav-tab" data-view="options">Options</button>
+                    <button id="btnNavMonitor" type="button" class="nav-tab active" data-view="monitor">Live</button>
+                    <button id="btnNavOptions" type="button" class="nav-tab" data-view="options">Options</button>
                 </nav>
             </div>
 
             <div class="header-right">
-                <!-- Quick Detection Toggles -->
-                <div class="detection-toggle-group">
-                    <button id="btnQuickTogglePouches" class="btn-quick-toggle active" data-protected="true" title="Toggle Pouch Detection & Count">Pouches: ON</button>
-                    <button id="btnQuickToggleCrates" class="btn-quick-toggle active" data-protected="true" title="Toggle Crate Detection & Count">Crates: ON</button>
-                </div>
-
-                <!-- Supervisor PIN Lock / Unlock Control -->
-                <button id="btnAuthToggle" class="btn-quick-toggle auth-toggle-btn" title="Supervisor PIN Access Control">Locked</button>
-
-                <div class="clock-display" id="clockDisplay">--:--:--</div>
+                <div id="systemStatusText" class="system-status-text" role="status">Connecting to camera</div>
+                <div id="clockDisplay" class="clock-display tabular">--:--:--</div>
+                <button id="btnAuthToggle" type="button" class="header-unlock-btn" title="Unlock supervisor controls">
+                    <svg class="lock-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" stroke-width="1.5"/>
+                        <path id="lockShacklePath" d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                    </svg>
+                    <span id="authToggleLabel">Unlock controls</span>
+                </button>
             </div>
         </header>
 
-        <!-- Main Non-Scrolling Industrial Viewport -->
+        <!-- Main Viewport -->
         <main class="main-content">
             <!-- ============================================================
-                 VIEW 1: LIVE MONITOR (Zero-Scroll Full-Viewport HMI)
+                 VIEW 1: LIVE MONITOR (1-Second Decision Conveyor HMI)
                  ============================================================ -->
             <div id="viewMonitor" class="view-pane active">
-                <div class="hmi-grid">
-                    <!-- LEFT: Pure Full-Height Machine Vision Viewport -->
-                    <section class="camera-card">
-                        <div class="video-wrapper">
-                            <img id="liveVideoFeed" src="/video_feed" alt="Live Camera Feed" class="video-feed">
-                            <div class="hud-corner hud-tl"></div>
-                            <div class="hud-corner hud-tr"></div>
-                            <div class="hud-corner hud-bl"></div>
-                            <div class="hud-corner hud-br"></div>
-                            <div class="video-crosshair"></div>
+                <div class="monitor-shell">
+                    <!-- Unlocked Supervisor Controls Strip (hidden while locked) -->
+                    <section id="unlockedControlsBar" class="unlocked-controls-bar hidden" aria-label="Unlocked supervisor controls">
+                        <div class="unlocked-controls-left">
+                            <span class="unlocked-controls-label">Supervisor controls</span>
+                            <button id="btnQuickTogglePouches" type="button" class="ctrl-btn" data-protected="true">Pouches: On</button>
+                            <button id="btnQuickToggleCrates" type="button" class="ctrl-btn" data-protected="true">Crates: On</button>
+                            <button id="btnRotateView" type="button" class="ctrl-btn" data-protected="true">Rotate: 180&deg;</button>
+                        </div>
+                        <div class="unlocked-controls-right">
+                            <button id="btnResetTripwire" type="button" class="ctrl-btn" data-protected="true">New shift</button>
+                            <button id="btnResetAll" type="button" class="ctrl-btn ctrl-btn-reset" data-protected="true">Reset</button>
                         </div>
                     </section>
 
-                    <!-- RIGHT: Live Production Telemetry Rail -->
-                    <aside class="telemetry-rail">
-                        <!-- Quality Audit Status -->
-                        <section class="panel-card audit-verdict-card">
-                            <div class="panel-header-compact">
-                                <div class="panel-kicker" style="margin-bottom:0;">CONVEYOR QUALITY AUDIT</div>
-                                <span id="wbModeBadge" class="wb-badge wb-uncalibrated font-mono" title="Active White Balance Mode">WB: NOT CALIBRATED</span>
-                            </div>
-                            <div class="verdict-display">
-                                <span class="kpi-value badge-neutral" id="crateAuditBadge">NO CRATE CROSSED YET</span>
-                            </div>
-                            <div id="dbWriteErrorBadge" class="db-error-badge font-mono hidden" role="alert">DB WRITE ERROR</div>
-                        </section>
+                    <!-- Main Row: Camera Feed (~2/3 width) + 420px Right Column -->
+                    <div class="monitor-main-row">
+                        <!-- Camera Feed Container -->
+                        <section class="camera-stage" id="cameraStage">
+                            <img id="liveVideoFeed" src="/video_feed" alt="Live conveyor camera feed" class="camera-feed-img">
 
-                        <!-- 2x2 High-Contrast Counter Readouts -->
-                        <section class="kpi-grid-2x2">
-                            <div class="kpi-tile kpi-hero-goose">
-                                <span class="kpi-label">CRATES CROSSED</span>
-                                <span class="kpi-big font-mono text-goose" id="cratesCrossedCount">0</span>
-                                <span class="kpi-sub">Tripwire verified &middot; Low conf: <strong id="lowConfCratesCount" class="font-mono">0</strong></span>
-                            </div>
-
-                            <div class="kpi-tile kpi-hero-mexai">
-                                <span class="kpi-label">POUCHES CROSSED</span>
-                                <span class="kpi-big font-mono text-mexai" id="tripwireCrossedCount">0</span>
-                                <span class="kpi-sub">Tripwire verified</span>
-                            </div>
-
-                            <div class="kpi-tile">
-                                <span class="kpi-label">POUCHES IN CRATE</span>
-                                <span class="kpi-med font-mono text-cyan" id="cratePouchesCount">&mdash;</span>
-                                <span class="kpi-sub">Next crate &middot; Loose: <strong id="loosePouchesCount" class="font-mono">0</strong></span>
-                            </div>
-
-                            <div class="kpi-tile">
-                                <span class="kpi-label">CRATES IN VIEW</span>
-                                <div class="kpi-dual-row">
-                                    <span class="kpi-med font-mono text-aqua" id="cratesInViewCount">0</span>
-                                    <span class="tracks-pill">TRACKS: <strong id="activeTracksCount" class="font-mono">0</strong></span>
+                            <!-- Standby / Disconnected / Connection Lost Overlay -->
+                            <div id="cameraOverlayState" class="camera-state-overlay hidden" role="status">
+                                <div id="cameraOverlayCard" class="camera-state-card">
+                                    <div id="cameraOverlayTitle" class="camera-state-title">Camera on standby</div>
+                                    <div id="cameraOverlaySub" class="camera-state-sub">Waiting for live video frames</div>
                                 </div>
-                                <span class="kpi-sub">Active tracks</span>
                             </div>
                         </section>
 
-                        <!-- Active Color Mix -->
-                        <section class="panel-card color-breakdown-card">
-                            <div class="panel-header-compact">
-                                <h4>ACTIVE COLOR MIX</h4>
-                                <span class="panel-meta" id="totalObjectsBadge">0 Objects</span>
-                            </div>
-                            <div class="color-palette-grid" id="colorPaletteGrid">
-                                <span class="empty-palette">Awaiting detections...</span>
-                            </div>
-                        </section>
+                        <!-- Right 420px Decision Column -->
+                        <aside class="decision-column">
+                            <!-- 1. LAST CRATE CARD (Most Prominent Element) -->
+                            <section id="lastCrateCard" class="hmi-card last-crate-card state-neutral" aria-live="polite">
+                                <div class="last-crate-top">
+                                    <span class="card-title-muted">Last crate</span>
+                                    <span id="lastCrateNumber" class="last-crate-number tabular"></span>
+                                </div>
+                                <div id="lastCrateHeadline" class="last-crate-headline is-waiting">Waiting for first crate</div>
+                                <div id="lastCrateDetail" class="last-crate-detail tabular">No crate has crossed the count line yet</div>
+                                <div id="lastCrateBlocks" class="pouch-blocks-row hidden" aria-hidden="true"></div>
+                            </section>
 
-                        <!-- Shift Quick Summary & Operator Actions -->
-                        <section class="panel-card quick-shift-card">
-                            <div class="panel-header-compact">
-                                <h4>SHIFT ACTIONS</h4>
-                                <span class="wal-tag">SQLITE WAL</span>
-                            </div>
-                            <div class="quick-actions-grid">
-                                <button id="btnExportPdf" class="btn btn-export-pdf" title="Download Branded Per-Crate PDF Report">Export PDF</button>
-                                <button id="btnExportCsv" class="btn btn-export-csv" title="Download Per-Crate CSV Report">Export CSV</button>
-                                <button id="btnResetTripwire" class="btn btn-secondary" data-protected="true" title="Archive Current Shift & Start New Shift">New Shift</button>
-                                <button id="btnResetAll" class="btn btn-danger" data-protected="true" title="Clear All Counters and Shift History to Start Fresh">Reset</button>
-                                <button id="btnRotateView" class="btn btn-secondary active" data-protected="true" title="Rotate Camera View (0 / 90 / 180 / 270 deg)">Rotate: 180&deg;</button>
-                                <button id="btnFullscreen" class="btn btn-secondary" title="Toggle Fullscreen Video">Fullscreen</button>
-                            </div>
-                        </section>
-                    </aside>
+                            <!-- 2. CRATE IN VIEW CARD -->
+                            <section class="hmi-card crate-in-view-card">
+                                <div class="crate-in-view-left">
+                                    <div class="card-title">Crate in view</div>
+                                    <div id="crateInViewSub" class="card-sub">Waiting for crate</div>
+                                </div>
+                                <div id="crateInViewValue" class="crate-in-view-value tabular is-empty">No crate</div>
+                            </section>
+
+                            <!-- 3. THIS SHIFT CARD -->
+                            <section class="hmi-card shift-summary-card">
+                                <div class="card-title">This shift</div>
+                                <div class="shift-totals-row">
+                                    <div class="shift-metric">
+                                        <div id="shiftCratesBig" class="shift-big-num tabular">0</div>
+                                        <div class="shift-metric-label">crates</div>
+                                    </div>
+                                    <div class="shift-metric">
+                                        <div id="shiftPouchesBig" class="shift-big-num tabular">0</div>
+                                        <div class="shift-metric-label">pouches</div>
+                                    </div>
+                                </div>
+                                <div class="shift-avg-row">
+                                    <span class="card-sub">Average per crate</span>
+                                    <span id="shiftAverageVal" class="shift-avg-val tabular">&mdash;</span>
+                                </div>
+                            </section>
+                        </aside>
+                    </div>
+
+                    <!-- Full-Width Strip: Last 20 Crates -->
+                    <section class="hmi-card last-20-card" aria-label="Last 20 crates">
+                        <div class="last-20-meta">
+                            <div class="card-title">Last 20 crates</div>
+                            <div class="card-sub">Newest at right</div>
+                        </div>
+                        <div id="last20CratesStrip" class="last-20-tiles">
+                            <span class="last-20-empty">No crates recorded yet</span>
+                        </div>
+                    </section>
+
+                    <!-- Bottom Row: Quiet Telemetry Left + Action Buttons Right -->
+                    <div class="monitor-bottom-row">
+                        <div class="bottom-metrics">
+                            <span class="bottom-metric-item">Loose pouches <strong id="loosePouchesCount" class="tabular">0</strong></span>
+                            <span class="bottom-metric-item">Low confidence <strong id="lowConfCratesCount" class="tabular">0</strong></span>
+                            <span class="bottom-metric-item">White balance <strong id="wbStatusValue">locked</strong></span>
+                        </div>
+                        <div class="bottom-actions">
+                            <button id="btnFullscreen" type="button" class="ctrl-btn">Full screen</button>
+                            <button id="btnExportCsv" type="button" class="ctrl-btn">Export CSV</button>
+                            <button id="btnExportPdf" type="button" class="ctrl-btn">Export PDF</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -163,8 +175,8 @@
                     <!-- Top Left: Optical, White Balance & Colour Correction -->
                     <section class="panel-card options-calibration-card">
                         <div class="panel-header-compact">
-                            <h4>OPTICAL &amp; WHITE BALANCE CALIBRATION</h4>
-                            <div class="options-meta-pills font-mono">
+                            <h4>Optical and white balance calibration</h4>
+                            <div class="options-meta-pills tabular">
                                 <span id="telemetryStreamStats">Stream: -- fps &middot; incomplete 0.0/min &middot; queue drops 0</span>
                                 <span class="meta-dot"></span>
                                 <span id="wbEffectiveGains">Gains: 1.00 / 1.00 / 1.00</span>
@@ -178,96 +190,96 @@
                         <!-- WB Mode Selector & Saved Profile Controls -->
                         <div class="wb-control-bar">
                             <div class="wb-mode-group">
-                                <span class="preset-label font-mono">WB MODE</span>
-                                <button id="btnWbModeLocked" class="btn btn-compact active" data-wb-mode="LOCKED" data-protected="true" title="Production mode: locked to saved SQLite calibration profile">Locked</button>
-                                <button id="btnWbModeManual" class="btn btn-compact" data-wb-mode="MANUAL" data-protected="true" title="Manual R/G/B gains and Temperature/Tint sliders">Manual</button>
-                                <button id="btnWbModeAuto" class="btn btn-compact" data-wb-mode="AUTO" data-protected="true" title="Assist only: Shades-of-Grey p=6 with temporal EMA smoothing">Auto (Assist)</button>
-                                <button id="btnWbLockCurrent" class="btn btn-compact" data-protected="true" title="Lock Auto Assist WB into a saved LOCKED profile (or run one-push Auto &amp; Lock)">Auto &amp; Lock</button>
+                                <span class="preset-label">WB mode</span>
+                                <button id="btnWbModeLocked" type="button" class="btn btn-compact active" data-wb-mode="LOCKED" data-protected="true" title="Production mode: locked to saved SQLite calibration profile">Locked</button>
+                                <button id="btnWbModeManual" type="button" class="btn btn-compact" data-wb-mode="MANUAL" data-protected="true" title="Manual R/G/B gains and Temperature/Tint sliders">Manual</button>
+                                <button id="btnWbModeAuto" type="button" class="btn btn-compact" data-wb-mode="AUTO" data-protected="true" title="Assist only: Shades-of-Grey p=6 with temporal EMA smoothing">Auto (Assist)</button>
+                                <button id="btnWbLockCurrent" type="button" class="btn btn-compact" data-protected="true" title="Lock Auto Assist WB into a saved LOCKED profile">Auto &amp; Lock</button>
                             </div>
                             <div class="wb-profile-group">
-                                <select id="wbProfileSelect" class="wb-select font-mono" data-protected="true" title="Select Saved Calibration Profile">
+                                <select id="wbProfileSelect" class="wb-select tabular" data-protected="true" title="Select Saved Calibration Profile">
                                     <option value="">Uncalibrated (Neutral 1,1,1)</option>
                                 </select>
-                                <button id="btnWbDeleteProfile" class="btn btn-compact" data-protected="true" title="Delete selected saved WB profile">Delete</button>
-                                <button id="btnWbLegacyToggle" class="btn btn-compact" data-protected="true" title="Fallback toggle: revert to legacy post-tone colour pipeline">Pipeline: Linear</button>
+                                <button id="btnWbDeleteProfile" type="button" class="btn btn-compact" data-protected="true" title="Delete selected saved WB profile">Delete</button>
+                                <button id="btnWbLegacyToggle" type="button" class="btn btn-compact" data-protected="true" title="Fallback toggle: revert to legacy post-tone colour pipeline">Pipeline: Linear</button>
                             </div>
                         </div>
 
                         <div class="ribbon-controls-grid">
                             <div class="ribbon-item">
-                                <label for="exposureRange">Exposure <span class="font-mono val-cyan"><span id="exposureVal">5</span> ms</span></label>
+                                <label for="exposureRange">Exposure <span class="tabular val-metric"><span id="exposureVal">5</span> ms</span></label>
                                 <input type="range" id="exposureRange" min="5" max="80" value="5" step="5" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
-                                <label for="brightnessRange">Brightness <span id="brightnessVal" class="font-mono val-cyan">+3</span></label>
+                                <label for="brightnessRange">Brightness <span id="brightnessVal" class="tabular val-metric">+3</span></label>
                                 <input type="range" id="brightnessRange" min="-40" max="40" value="3" step="1" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
-                                <label for="contrastRange">Contrast <span class="font-mono val-cyan"><span id="contrastVal">1.00</span>x</span></label>
+                                <label for="contrastRange">Contrast <span class="tabular val-metric"><span id="contrastVal">1.00</span>x</span></label>
                                 <input type="range" id="contrastRange" min="0.60" max="1.90" value="1.00" step="0.02" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
-                                <label for="gammaRange">Gamma <span class="font-mono val-cyan" id="gammaVal">1.17</span></label>
+                                <label for="gammaRange">Gamma <span class="tabular val-metric" id="gammaVal">1.17</span></label>
                                 <input type="range" id="gammaRange" min="0.45" max="1.80" value="1.17" step="0.02" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
-                                <label for="saturationRange">Saturation <span class="font-mono val-cyan"><span id="saturationVal">1.15</span>x</span></label>
+                                <label for="saturationRange">Saturation <span class="tabular val-metric"><span id="saturationVal">1.15</span>x</span></label>
                                 <input type="range" id="saturationRange" min="0.00" max="2.40" value="1.15" step="0.05" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapTempSlider">
-                                <label for="tempRange">Temperature <span class="font-mono val-cyan" id="tempVal">0</span></label>
+                                <label for="tempRange">Temperature <span class="tabular val-metric" id="tempVal">0</span></label>
                                 <input type="range" id="tempRange" min="-50" max="50" value="0" step="1" class="range-slider slider-temp" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapTintSlider">
-                                <label for="tintRange">Tint <span class="font-mono val-cyan" id="tintVal">0</span></label>
+                                <label for="tintRange">Tint <span class="tabular val-metric" id="tintVal">0</span></label>
                                 <input type="range" id="tintRange" min="-50" max="50" value="0" step="1" class="range-slider slider-tint" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
-                                <label for="hueRange">Hue Shift <span class="font-mono val-cyan"><span id="hueVal">0</span>&deg;</span></label>
+                                <label for="hueRange">Hue shift <span class="tabular val-metric"><span id="hueVal">0</span>&deg;</span></label>
                                 <input type="range" id="hueRange" min="-30" max="30" value="0" step="1" class="range-slider" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapRedSlider">
-                                <label for="redGainRange">Red Gain <span class="font-mono val-red"><span id="redGainVal">1.00</span>x</span></label>
+                                <label for="redGainRange">Red gain <span class="tabular val-metric"><span id="redGainVal">1.00</span>x</span></label>
                                 <input type="range" id="redGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-red" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapGreenSlider">
-                                <label for="greenGainRange">Green Gain <span class="font-mono val-green"><span id="greenGainVal">1.00</span>x</span></label>
+                                <label for="greenGainRange">Green gain <span class="tabular val-metric"><span id="greenGainVal">1.00</span>x</span></label>
                                 <input type="range" id="greenGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-green" data-protected="true">
                             </div>
 
                             <div class="ribbon-item" id="wrapBlueSlider">
-                                <label for="blueGainRange">Blue Gain <span class="font-mono val-blue"><span id="blueGainVal">1.00</span>x</span></label>
+                                <label for="blueGainRange">Blue gain <span class="tabular val-metric"><span id="blueGainVal">1.00</span>x</span></label>
                                 <input type="range" id="blueGainRange" min="0.50" max="2.50" value="1.00" step="0.02" class="range-slider slider-blue" data-protected="true">
                             </div>
 
                             <div class="ribbon-item">
-                                <label for="confRange">AI Confidence <span class="font-mono val-magenta"><span id="confVal">25</span>%</span></label>
-                                <input type="range" id="confRange" min="15" max="75" value="25" step="1" class="range-slider slider-mexai" data-protected="true">
+                                <label for="confRange">AI confidence <span class="tabular val-metric"><span id="confVal">25</span>%</span></label>
+                                <input type="range" id="confRange" min="15" max="75" value="25" step="1" class="range-slider" data-protected="true">
                             </div>
                         </div>
 
                         <div class="options-presets-row">
-                            <span class="preset-label font-mono">PRESETS</span>
-                            <button id="btnPresetDairy" class="btn btn-compact" data-protected="true" title="Tuned for Dairy Overhead LED Bar Light">Dairy LED</button>
-                            <button id="btnPresetNeutral" class="btn btn-compact" data-protected="true" title="Flat Neutral Calibration (1.0x Gains)">Neutral</button>
-                            <button id="btnPresetWarm" class="btn btn-compact" data-protected="true" title="Warmer Tone Profile">Warm</button>
-                            <button id="btnPresetCool" class="btn btn-compact" data-protected="true" title="Cooler Crisp Profile">Cool</button>
+                            <span class="preset-label">Presets</span>
+                            <button id="btnPresetDairy" type="button" class="btn btn-compact" data-protected="true">Dairy LED</button>
+                            <button id="btnPresetNeutral" type="button" class="btn btn-compact" data-protected="true">Neutral</button>
+                            <button id="btnPresetWarm" type="button" class="btn btn-compact" data-protected="true">Warm</button>
+                            <button id="btnPresetCool" type="button" class="btn btn-compact" data-protected="true">Cool</button>
                             <span class="preset-divider" aria-hidden="true"></span>
-                            <button id="btnTogglePouches" class="btn btn-compact btn-detection btn-pouch active" data-protected="true"><span>Pouches: ON</span></button>
-                            <button id="btnToggleCrates" class="btn btn-compact btn-detection btn-crate active" data-protected="true"><span>Crates: ON</span></button>
-                            <button id="btnToggleRoi" class="btn btn-compact btn-secondary active" data-protected="true"><span>ROI: ON</span></button>
-                            <button id="btnRotateOptions" class="btn btn-compact btn-secondary active" data-protected="true" title="Rotate Camera View (0 / 90 / 180 / 270 deg)"><span>Rotate: 180&deg;</span></button>
-                            <span class="preset-label font-mono" style="margin-left:2px;">TARGET</span>
-                            <select id="expectedPouchesSelect" class="wb-select font-mono" data-protected="true" title="Expected pouches per full crate" style="width:auto;min-width:98px;">
+                            <button id="btnTogglePouches" type="button" class="btn btn-compact btn-detection btn-pouch active" data-protected="true"><span>Pouches: On</span></button>
+                            <button id="btnToggleCrates" type="button" class="btn btn-compact btn-detection btn-crate active" data-protected="true"><span>Crates: On</span></button>
+                            <button id="btnToggleRoi" type="button" class="btn btn-compact btn-secondary active" data-protected="true"><span>ROI: On</span></button>
+                            <button id="btnRotateOptions" type="button" class="btn btn-compact btn-secondary active" data-protected="true"><span>Rotate: 180&deg;</span></button>
+                            <span class="preset-label">Target</span>
+                            <select id="expectedPouchesSelect" class="wb-select tabular" data-protected="true" title="Expected pouches per full crate" style="width:auto;min-width:104px;">
                                 <option value="12">12 / crate</option>
                                 <option value="16">16 / crate</option>
                                 <option value="18">18 / crate</option>
@@ -277,37 +289,41 @@
                                 <option value="25">25 / crate</option>
                                 <option value="30">30 / crate</option>
                             </select>
-                            <button id="btnSnapshot" class="btn btn-compact btn-secondary"><span>Capture Frame</span></button>
-                            <button id="btnResetLens" class="btn btn-compact btn-secondary" data-protected="true" title="Reset exposure & tone sliders (preserves saved WB profiles)"><span>Reset Defaults</span></button>
+                            <button id="btnSnapshot" type="button" class="btn btn-compact btn-secondary"><span>Capture frame</span></button>
+                            <button id="btnResetLens" type="button" class="btn btn-compact btn-secondary" data-protected="true"><span>Reset defaults</span></button>
+                        </div>
+
+                        <!-- Display-Only Stream Overlay Mode Toggle (Shared Across Viewers) -->
+                        <div class="overlay-toggle-row">
+                            <button id="btnToggleOverlayDetails" type="button" class="btn btn-compact" data-protected="true" title="Show individual pouch boxes, track IDs and confidence scores on the live stream">Detection details: Off</button>
+                            <span class="overlay-shared-note">Shared by everyone viewing the stream. Unlock controls to change.</span>
                         </div>
                     </section>
 
                     <!-- Top Right: Reference WB Calibration Preview, Drift Monitor & Pouch Colour Check -->
                     <section class="panel-card options-detections-card">
                         <div class="panel-header-compact">
-                            <h4>REFERENCE WB CALIBRATION &amp; COLOUR CHECK</h4>
+                            <h4>Reference WB calibration and colour check</h4>
                             <span class="panel-meta" id="wbPreviewHint">Click or drag over grey card / white paper</span>
                         </div>
 
                         <div class="options-preview-wrap" id="optionsPreviewWrap">
-                            <img id="optionsVideoPreview" src="" alt="Live Colour Preview" class="options-preview-img" draggable="false">
+                            <img id="optionsVideoPreview" src="" alt="Live colour preview" class="options-preview-img" draggable="false">
                             <div id="wbRoiOverlay" class="wb-roi-box hidden"></div>
-                            <div id="wbDriftOverlay" class="wb-drift-box hidden" title="Pinned Reference Drift Tile"></div>
+                            <div id="wbDriftOverlay" class="wb-drift-box hidden" title="Pinned reference drift tile"></div>
                         </div>
 
-                        <!-- Calibration Controls & Before/After Feedback -->
                         <div class="wb-calib-row">
-                            <input type="text" id="wbProfileNameInput" class="wb-input font-mono" value="Line 1 - Dairy LED" placeholder="Profile name..." maxlength="40">
-                            <button id="btnWbCalibrate" class="btn btn-compact" data-protected="true" title="Sample 15 raw frames on drawn patch & lock calibrated WB">Calibrate WB</button>
-                            <button id="btnWbSetAutoRoi" class="btn btn-compact" data-protected="true" title="Restrict AUTO assist mode to drawn belt region">Belt ROI</button>
-                            <button id="btnWbDriftToggle" class="btn btn-compact" data-protected="true" title="Pin drawn tile for periodic drift warnings (warn-only in LOCKED mode)">Drift: OFF</button>
+                            <input type="text" id="wbProfileNameInput" class="wb-input" value="Line 1 - Dairy LED" placeholder="Profile name..." maxlength="40">
+                            <button id="btnWbCalibrate" type="button" class="btn btn-compact" data-protected="true">Calibrate WB</button>
+                            <button id="btnWbSetAutoRoi" type="button" class="btn btn-compact" data-protected="true">Belt ROI</button>
+                            <button id="btnWbDriftToggle" type="button" class="btn btn-compact" data-protected="true">Drift: Off</button>
                         </div>
 
-                        <div id="wbCalibResult" class="wb-calib-result font-mono hidden"></div>
+                        <div id="wbCalibResult" class="wb-calib-result hidden"></div>
 
-                        <!-- Step 4: Pouch Colour Check Readout (mean H/S per detected pouch class) -->
                         <div class="pouch-color-check-row" id="pouchColorCheckRow">
-                            <span class="empty-state">Colour Check: awaiting green / orange / purple pouches...</span>
+                            <span class="empty-state">Colour check: awaiting green / orange / purple pouches...</span>
                         </div>
                     </section>
 
@@ -316,54 +332,53 @@
                         <div class="shift-header">
                             <div class="shift-title-group">
                                 <div class="shift-title-row">
-                                    <h4>SHIFT PRODUCTION LOG &amp; REPORTS</h4>
-                                    <span class="shift-wal-badge">POWER-CUT PROTECTED</span>
+                                    <h4>Shift production log and reports</h4>
                                 </div>
-                                <span class="subtitle" id="activeShiftMeta">Active Shift: Loading...</span>
+                                <span class="subtitle" id="activeShiftMeta">Active shift: Loading...</span>
                             </div>
                             <div class="shift-header-actions">
-                                <a href="/api/shift/export.pdf" class="btn btn-export-pdf" id="btnExportActivePdfLink">Current Shift PDF</a>
-                                <a href="/api/shift/export.csv" class="btn btn-export-csv" id="btnExportActiveShiftLink">Current Shift CSV</a>
-                                <a href="/api/shift/export.csv?scope=all" class="btn btn-secondary">All Shifts CSV</a>
-                                <button id="btnResetAllOptions" class="btn btn-danger" data-protected="true" title="Clear All Counters and Shift History to Start Fresh">Reset All Data</button>
+                                <a href="/api/shift/export.pdf" class="btn btn-export-pdf" id="btnExportActivePdfLink">Current shift PDF</a>
+                                <a href="/api/shift/export.csv" class="btn btn-export-csv" id="btnExportActiveShiftLink">Current shift CSV</a>
+                                <a href="/api/shift/export.csv?scope=all" class="btn btn-secondary">All shifts CSV</a>
+                                <button id="btnResetAllOptions" type="button" class="btn btn-danger" data-protected="true">Reset all data</button>
                             </div>
                         </div>
 
                         <div class="shift-range-bar">
-                            <span class="range-dt-label">CUSTOM RANGE</span>
-                            <label class="range-dt-label" for="exportStartInput">FROM</label>
-                            <input type="datetime-local" id="exportStartInput" class="range-dt-input font-mono" aria-label="Report start date and time">
-                            <label class="range-dt-label" for="exportEndInput">TO</label>
-                            <input type="datetime-local" id="exportEndInput" class="range-dt-input font-mono" aria-label="Report end date and time">
-                            <button type="button" id="btnExportRangePdf" class="btn btn-compact btn-export-pdf" title="Download PDF audit report for selected date &amp; time window">Range PDF</button>
-                            <button type="button" id="btnExportRangeCsv" class="btn btn-compact btn-export-csv" title="Download CSV audit report for selected date &amp; time window">Range CSV</button>
+                            <span class="range-dt-label">Custom range</span>
+                            <label class="range-dt-label" for="exportStartInput">From</label>
+                            <input type="datetime-local" id="exportStartInput" class="range-dt-input tabular" aria-label="Report start date and time">
+                            <label class="range-dt-label" for="exportEndInput">To</label>
+                            <input type="datetime-local" id="exportEndInput" class="range-dt-input tabular" aria-label="Report end date and time">
+                            <button type="button" id="btnExportRangePdf" class="btn btn-compact btn-export-pdf">Range PDF</button>
+                            <button type="button" id="btnExportRangeCsv" class="btn btn-compact btn-export-csv">Range CSV</button>
                             <span id="rangeExportFeedback" class="range-feedback hidden" role="status"></span>
                         </div>
 
                         <div class="shift-kpi-strip">
                             <div class="shift-stat">
-                                <span class="shift-stat-label">SHIFT CRATES</span>
-                                <span class="shift-stat-val font-mono text-goose" id="shiftTotalCrates">0</span>
+                                <span class="shift-stat-label">Shift crates</span>
+                                <span class="shift-stat-val tabular" id="shiftTotalCrates">0</span>
                             </div>
                             <div class="shift-stat">
-                                <span class="shift-stat-label">SHIFT POUCHES</span>
-                                <span class="shift-stat-val font-mono text-mexai" id="shiftTotalPouches">0</span>
+                                <span class="shift-stat-label">Shift pouches</span>
+                                <span class="shift-stat-val tabular" id="shiftTotalPouches">0</span>
                             </div>
                             <div class="shift-stat">
-                                <span class="shift-stat-label">GREEN POUCHES</span>
-                                <span class="shift-stat-val font-mono" style="color:#2ce6c8" id="shiftGreenPouches">0</span>
+                                <span class="shift-stat-label">Green pouches</span>
+                                <span class="shift-stat-val tabular" id="shiftGreenPouches">0</span>
                             </div>
                             <div class="shift-stat">
-                                <span class="shift-stat-label">ORANGE POUCHES</span>
-                                <span class="shift-stat-val font-mono" style="color:#fb923c" id="shiftOrangePouches">0</span>
+                                <span class="shift-stat-label">Orange pouches</span>
+                                <span class="shift-stat-val tabular" id="shiftOrangePouches">0</span>
                             </div>
                             <div class="shift-stat">
-                                <span class="shift-stat-label">PURPLE POUCHES</span>
-                                <span class="shift-stat-val font-mono" style="color:#d946ef" id="shiftPurplePouches">0</span>
+                                <span class="shift-stat-label">Purple pouches</span>
+                                <span class="shift-stat-val tabular" id="shiftPurplePouches">0</span>
                             </div>
                             <div class="shift-stat">
-                                <span class="shift-stat-label">LOW CONF CRATES</span>
-                                <span class="shift-stat-val font-mono" style="color:#fbbf24" id="shiftLowConfCrates">0</span>
+                                <span class="shift-stat-label">Low confidence crates</span>
+                                <span class="shift-stat-val tabular" id="shiftLowConfCrates">0</span>
                             </div>
                         </div>
 
@@ -371,7 +386,7 @@
                             <table class="shift-history-table">
                                 <thead>
                                     <tr>
-                                        <th>Shift Code</th>
+                                        <th>Shift code</th>
                                         <th>Started</th>
                                         <th>Ended</th>
                                         <th>Crates</th>
@@ -390,18 +405,14 @@
             </div>
         </main>
 
-        <!-- Clean Industrial Footer -->
+        <!-- Quiet Single-Line Credits Footer -->
         <footer class="app-footer">
-            <div class="footer-left">
-                <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions" class="footer-logo">
-                <span>Developed by <strong>Goose Industrial Solutions Pvt Ltd</strong></span>
+            <div class="footer-credits">
+                <img src="/static/img/goose_brand_logo.png" alt="Goose Industrial Solutions logo" class="footer-logo footer-logo-goose">
+                <span>Developed by Goose Industrial Solutions Pvt Ltd</span>
                 <span class="footer-divider" aria-hidden="true"></span>
-                <span class="footer-powered">Powered by</span>
-                <img src="/static/img/mexai_logo.png" alt="MEXai" class="footer-mexai-logo">
-            </div>
-            <div class="footer-right font-mono">
-                <img src="/static/img/milma_client_logo.png?v=2.2" alt="Milma" class="footer-client-logo">
-                <span>MILMA KOTTAYAM DAIRY • INDUSTRIAL VISION SYSTEM</span>
+                <span>Powered by</span>
+                <img src="/static/img/mexai_logo.png" alt="MEXai logo" class="footer-logo footer-logo-mexai">
             </div>
         </footer>
     </div>
@@ -410,18 +421,18 @@
     <div id="pinModal" class="hmi-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle">
         <div class="hmi-modal-panel">
             <div class="hmi-modal-header">
-                <h3 id="pinModalTitle" class="font-mono">SUPERVISOR ACCESS</h3>
-                <button id="btnPinModalClose" class="btn btn-compact" type="button">Close</button>
+                <h3 id="pinModalTitle">Supervisor access</h3>
+                <button id="btnPinModalClose" class="ctrl-btn ctrl-btn-sm" type="button">Close</button>
             </div>
-            <p id="pinModalSubtitle" class="hmi-modal-desc">Enter the 6–8 digit supervisor PIN to unlock controls for 15 minutes.</p>
+            <p id="pinModalSubtitle" class="hmi-modal-desc">Enter the 6 to 8 digit supervisor PIN to unlock controls for 15 minutes.</p>
             <div id="pinModalFormWrap">
-                <input id="pinModalInput" type="password" inputmode="numeric" pattern="[0-9]*" minlength="6" maxlength="8" autocomplete="off" class="hmi-modal-input font-mono" placeholder="Enter 6–8 digit PIN">
+                <input id="pinModalInput" type="password" inputmode="numeric" pattern="[0-9]*" minlength="6" maxlength="8" autocomplete="off" class="hmi-modal-input tabular" placeholder="Enter 6 to 8 digit PIN">
                 <div class="hmi-modal-actions">
-                    <button id="btnPinCancel" class="btn" type="button">Cancel</button>
-                    <button id="btnPinSubmit" class="btn" type="button">Unlock</button>
+                    <button id="btnPinCancel" class="ctrl-btn" type="button">Cancel</button>
+                    <button id="btnPinSubmit" class="ctrl-btn ctrl-btn-primary" type="button">Unlock</button>
                 </div>
             </div>
-            <div id="pinModalMessage" class="hmi-modal-msg font-mono hidden"></div>
+            <div id="pinModalMessage" class="hmi-modal-msg hidden"></div>
         </div>
     </div>
 
@@ -429,19 +440,19 @@
     <div id="resetConfirmModal" class="hmi-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="resetModalTitle">
         <div class="hmi-modal-panel">
             <div class="hmi-modal-header">
-                <h3 id="resetModalTitle" class="font-mono">CONFIRM RESET ALL DATA</h3>
-                <button id="btnResetModalClose" class="btn btn-compact" type="button">Close</button>
+                <h3 id="resetModalTitle">Confirm reset all data</h3>
+                <button id="btnResetModalClose" class="ctrl-btn ctrl-btn-sm" type="button">Close</button>
             </div>
             <p class="hmi-modal-desc">This permanently clears all shift logs, crate audits, and live counters. Saved white balance profiles are preserved. Type <strong>RESET</strong> below to continue.</p>
-            <input id="resetConfirmInput" type="text" autocomplete="off" spellcheck="false" class="hmi-modal-input font-mono" placeholder="Type RESET to confirm">
+            <input id="resetConfirmInput" type="text" autocomplete="off" spellcheck="false" class="hmi-modal-input" placeholder="Type RESET to confirm">
             <div class="hmi-modal-actions">
-                <button id="btnCancelResetAll" class="btn" type="button">Cancel</button>
-                <button id="btnConfirmResetAll" class="btn" type="button" disabled>Confirm Reset</button>
+                <button id="btnCancelResetAll" class="ctrl-btn" type="button">Cancel</button>
+                <button id="btnConfirmResetAll" class="ctrl-btn ctrl-btn-danger" type="button" disabled>Confirm reset</button>
             </div>
         </div>
     </div>
 
     <!-- Frontend Script -->
-    <script src="/static/js/dashboard.js?v=3.0"></script>
+    <script src="/static/js/dashboard.js?v=4.0"></script>
 </body>
 </html>
