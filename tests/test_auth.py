@@ -355,6 +355,7 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             ("POST", "/api/wb/config", {"legacy_pipeline": False}),
             ("POST", "/api/toggle_roi", {"enabled": True}),
             ("POST", "/api/toggle_detection", {"target": "pouch", "enabled": True}),
+            ("POST", "/api/set_overlay_details", {"enabled": True}),
             ("POST", "/api/reset_tripwire", {}),
             ("POST", "/api/shift/new", {}),
             ("POST", "/api/shift/reset_all", {}),
@@ -364,7 +365,7 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             ("POST", "/api/dataset/stop", {}),
             ("POST", "/api/dataset/cleanup", {}),
         ]
-        self.assertEqual(len(protected_routes), 24)
+        self.assertEqual(len(protected_routes), 25)
 
         # 1. Before PIN is configured: every protected route returns 403 PIN_NOT_CONFIGURED
         for method, path, body in protected_routes:
@@ -557,6 +558,63 @@ class TestAppRouteProtectionSweep(unittest.TestCase):
             self.assertEqual(len(sent), 0)
         finally:
             self.app_mod.daily_email_reporter._smtp_sender = orig_sender
+
+    def test_overlay_details_default_clean_and_display_only_copy(self):
+        """Backend overlay defaults to clean, requires supervisor unlock, and draws strictly on a copy."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import numpy as np
+
+        self.assertFalse(self.app_mod.overlay_details)
+        st = self.client.get("/api/status").get_json()
+        self.assertFalse(st["overlay_details"])
+
+        # Unlock and toggle overlay_details on/off
+        self.app_mod.auth_manager.set_pin("246810")
+        self.assertEqual(
+            self.client.post("/api/auth/unlock", json={"pin": "246810"}, headers=CSRF_HEADERS).status_code,
+            200,
+        )
+        r_on = self.client.post("/api/set_overlay_details", json={"enabled": True}, headers=CSRF_HEADERS)
+        self.assertEqual(r_on.status_code, 200)
+        self.assertTrue(r_on.get_json()["overlay_details"])
+        self.assertTrue(self.app_mod.overlay_details)
+
+        # Verify process_frame_detections never mutates input frame in either mode
+        raw = np.full((720, 1280, 3), 40, dtype=np.uint8)
+        raw_snapshot = raw.copy()
+
+        fake_boxes = [
+            SimpleNamespace(xyxy=[[200, 120, 700, 320]], cls=[0], conf=[0.95]),
+            SimpleNamespace(xyxy=[[240, 160, 290, 220]], cls=[3], conf=[0.91]),
+        ]
+
+        class _FakeBoxes:
+            id = [SimpleNamespace(item=lambda: 1), SimpleNamespace(item=lambda: 2)]
+            def __iter__(self):
+                return iter(fake_boxes)
+
+        fake_result = SimpleNamespace(boxes=_FakeBoxes())
+        fake_model = SimpleNamespace(
+            names={0: "crate", 1: "empty_tray", 2: "pouch_green", 3: "pouch_orange", 4: "pouch_purple"},
+            track=lambda *a, **kw: [fake_result],
+        )
+
+        with mock.patch.object(self.app_mod, "yolo_model", fake_model):
+            self.app_mod.overlay_details = False
+            clean_out, _ = self.app_mod.process_frame_detections(raw)
+            self.assertTrue(np.array_equal(raw, raw_snapshot))
+
+            self.app_mod.overlay_details = True
+            detail_out, _ = self.app_mod.process_frame_detections(raw)
+            self.assertTrue(np.array_equal(raw, raw_snapshot))
+            # Detailed mode draws the top HUD bar; clean mode leaves top bar untouched
+            self.assertFalse(np.array_equal(clean_out, detail_out))
+            self.assertTrue(np.array_equal(clean_out[:20, :100], raw_snapshot[:20, :100]))
+            self.assertFalse(np.array_equal(detail_out[:20, :100], raw_snapshot[:20, :100]))
+
+        # Restore default clean mode
+        self.app_mod.overlay_details = False
 
 
 if __name__ == "__main__":

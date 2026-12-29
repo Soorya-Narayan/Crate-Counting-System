@@ -823,6 +823,7 @@ latest_telemetry: Dict[str, Any] = {
     "roi_enabled": True,
     "detect_pouches": True,
     "detect_crates": True,
+    "overlay_details": False,
     "total_counted_pouches": int(_restored_shift.get("total_pouches", 0)),
     "total_counted_crates": int(_restored_shift.get("total_crates", 0)),
     "current_crate_pouches": None,
@@ -835,6 +836,9 @@ latest_telemetry: Dict[str, Any] = {
 
 frame_cond = threading.Condition()
 latest_frame_id = 0
+# Display-only stream overlay mode: False = clean (crate outline, pouch dots, count line);
+# True = detailed (individual boxes, track IDs, confidences, ROI, HUD bar). Shared across viewers.
+overlay_details: bool = False
 
 # ==============================================================================
 # WHITE BALANCE & LINEAR-LIGHT LENS ISP ENGINE
@@ -1080,7 +1084,6 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     """
     global tracker_state, roi_settings, tripwire_settings, detection_filters
     h, w = frame.shape[:2]
-    annotated = frame.copy()
 
     # Calculate Conveyor ROI pixel bounds
     rx1 = int(roi_settings.get("xmin", 0.04) * w)
@@ -1246,9 +1249,8 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     tracker_state["last_audit_class"] = count_res["last_audit_class"]
 
     # ==========================================================================
-    # INDUSTRIAL CAMERA HUD OVERLAYS (Goose Azure/Aqua + MEXai Cyan/Magenta)
+    # TELEMETRY EXTRACTION (computed strictly from clean `frame` before drawing)
     # ==========================================================================
-    # OpenCV BGR Brand Palette
     BGR_PANEL = (24, 15, 10)          # #0A0F18 Obsidian
     BGR_GOOSE_AZURE = (255, 168, 24)  # #18A8FF
     BGR_GOOSE_AQUA = (200, 230, 44)   # #2CE6C8
@@ -1256,56 +1258,6 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
     BGR_MEXAI_MAG = (255, 28, 217)    # #D91CFF
     BGR_PASS_MINT = (138, 229, 34)    # #22E58A
     BGR_GRID_LINE = (110, 90, 45)
-
-    def _draw_corner_brackets(img, bx1, by1, bx2, by2, color, length=18, thick=2):
-        l = max(6, min(length, (bx2 - bx1) // 3, (by2 - by1) // 3))
-        cv2.line(img, (bx1, by1), (bx1 + l, by1), color, thick, cv2.LINE_AA)
-        cv2.line(img, (bx1, by1), (bx1, by1 + l), color, thick, cv2.LINE_AA)
-        cv2.line(img, (bx2, by1), (bx2 - l, by1), color, thick, cv2.LINE_AA)
-        cv2.line(img, (bx2, by1), (bx2, by1 + l), color, thick, cv2.LINE_AA)
-        cv2.line(img, (bx1, by2), (bx1 + l, by2), color, thick, cv2.LINE_AA)
-        cv2.line(img, (bx1, by2), (bx1, by2 - l), color, thick, cv2.LINE_AA)
-        cv2.line(img, (bx2, by2), (bx2 - l, by2), color, thick, cv2.LINE_AA)
-        cv2.line(img, (bx2, by2), (bx2, by2 - l), color, thick, cv2.LINE_AA)
-
-    def _draw_hud_pill(img, px, py, text, accent_bgr, font_scale=0.46, text_bgr=(240, 245, 250)):
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        (tw, th), _ = cv2.getTextSize(text, font, font_scale, 1)
-        pad_x, pad_y = 9, 5
-        x1p, y1p = max(0, px), max(0, py - th - pad_y * 2)
-        x2p, y2p = min(w - 1, x1p + tw + pad_x * 2 + 4), min(h - 1, y1p + th + pad_y * 2)
-        cv2.rectangle(img, (x1p, y1p), (x2p, y2p), BGR_PANEL, -1)
-        cv2.rectangle(img, (x1p, y1p), (x2p, y2p), BGR_GRID_LINE, 1)
-        cv2.rectangle(img, (x1p, y1p), (min(w - 1, x1p + 3), y2p), accent_bgr, -1)
-        cv2.putText(img, text, (x1p + pad_x + 2, y2p - pad_y), font, font_scale, text_bgr, 1, cv2.LINE_AA)
-
-    # 1. Conveyor ROI Boundary (Machined Corner Brackets + Subtle Guide)
-    if is_roi_enabled:
-        cv2.rectangle(annotated, (rx1, ry1), (rx2, ry2), BGR_GRID_LINE, 1)
-        _draw_corner_brackets(annotated, rx1, ry1, rx2, ry2, BGR_GOOSE_AQUA, length=28, thick=2)
-        _draw_hud_pill(annotated, rx1 + 10, max(58, ry1 + 26), "INSPECTION ROI  ACTIVE", BGR_GOOSE_AQUA, font_scale=0.44)
-
-    # 2. Precision Laser Tripwire Line (Cyan -> Mint Flash on Crossing)
-    if tripwire_settings.get("enabled", True):
-        is_pulsing = tracker_state["pulse_frames"] > 0
-        if is_pulsing:
-            tracker_state["pulse_frames"] -= 1
-        tw_color = BGR_PASS_MINT if is_pulsing else BGR_MEXAI_CYAN
-        tw_thick = 3 if is_pulsing else 2
-
-        # Draw crisp segmented laser line across ROI
-        dash_len, gap_len = 18, 8
-        for sx in range(rx1, rx2, dash_len + gap_len):
-            ex = min(rx2, sx + dash_len)
-            cv2.line(annotated, (sx, line_y), (ex, line_y), tw_color, tw_thick, cv2.LINE_AA)
-
-        # Left & right precision edge markers
-        tri_l = np.array([[rx1, line_y - 6], [rx1 + 10, line_y], [rx1, line_y + 6]], dtype=np.int32)
-        tri_r = np.array([[rx2, line_y - 6], [rx2 - 10, line_y], [rx2, line_y + 6]], dtype=np.int32)
-        cv2.fillPoly(annotated, [tri_l, tri_r], tw_color)
-
-        tw_label = f"TRIPWIRE   CRATES: {tracker_state['total_counted_crates']}  |  POUCHES: {tracker_state['total_counted_pouches']}"
-        _draw_hud_pill(annotated, rx1 + 14, max(44, line_y - 8), tw_label, tw_color, font_scale=0.46)
 
     detected_items = []
     color_dist: Dict[str, int] = {}
@@ -1358,42 +1310,172 @@ def process_frame_detections(frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, A
             "hsv_check": hsv_info,
         })
 
-        # Industrial machined bounding box (thin outline + bold corner ticks)
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), bgr_color, 1, cv2.LINE_AA)
-        _draw_corner_brackets(annotated, x1, y1, x2, y2, bgr_color, length=16, thick=2)
+    # ==========================================================================
+    # DISPLAY-ONLY OVERLAY (drawn on a fresh copy AFTER detection/counting/saves)
+    # ==========================================================================
+    annotated = frame.copy()
 
-        tid_tag = f" #{tid}" if tid is not None else ""
-        short_name = obj_name.replace("pouch_", "").replace("_", " ").upper()
-        label = f"{short_name}{tid_tag}  {int(conf * 100)}%"
-        _draw_hud_pill(annotated, x1, max(26, y1 - 3), label, bgr_color, font_scale=0.44 if w < 1200 else 0.50)
+    if not overlay_details:
+        # Clean operator overlay: white crate outline, small pouch dots, single seen label, dashed white Count line
+        BGR_CLEAN_WHITE = (247, 245, 242)   # #F2F5F7
+        BGR_CLEAN_DARK = (22, 18, 13)       # #0D1216
+        BGR_CLEAN_CARD = (42, 33, 24)       # #18212A
+        BGR_CLEAN_BORDER = (74, 64, 51)     # #33404A
 
-    # Sleek Minimal Industrial Top HUD Bar
-    hud_h = 34 if h < 1000 else 44
-    cv2.rectangle(annotated, (0, 0), (w, hud_h), BGR_PANEL, -1)
-    # Two-tone Goose + MEXai precision bottom rule
-    mid_w = w // 2
-    cv2.line(annotated, (0, hud_h), (mid_w, hud_h), BGR_GOOSE_AZURE, 2)
-    cv2.line(annotated, (mid_w, hud_h), (w, hud_h), BGR_MEXAI_CYAN, 2)
+        # 1. Dashed white Count line
+        if tripwire_settings.get("enabled", True):
+            if tracker_state["pulse_frames"] > 0:
+                tracker_state["pulse_frames"] -= 1
+            dash_len, gap_len = 18, 12
+            line_start_x = rx1 if is_roi_enabled else 16
+            line_end_x = rx2 if is_roi_enabled else (w - 16)
+            for sx in range(line_start_x, line_end_x, dash_len + gap_len):
+                ex = min(line_end_x, sx + dash_len)
+                cv2.line(annotated, (sx, line_y), (ex, line_y), BGR_CLEAN_WHITE, 3, cv2.LINE_AA)
 
-    hud_font = cv2.FONT_HERSHEY_SIMPLEX
-    hud_scale = 0.48 if w < 1200 else 0.56
-    cv2.putText(annotated, "VISION", (14, int(hud_h * 0.68)),
-                hud_font, hud_scale, BGR_GOOSE_AQUA, 2, cv2.LINE_AA)
-    cv2.putText(annotated, "|  CONVEYOR INSPECTION", (86 if w < 1200 else 98, int(hud_h * 0.68)),
-                hud_font, hud_scale * 0.88, (215, 225, 238), 1, cv2.LINE_AA)
+            cl_font = cv2.FONT_HERSHEY_SIMPLEX
+            cl_scale = 0.56 if w < 1200 else 0.64
+            (cl_tw, cl_th), _ = cv2.getTextSize("Count line", cl_font, cl_scale, 2)
+            cl_pad_x, cl_pad_y = 12, 8
+            cl_x1 = line_start_x
+            cl_y1 = min(h - cl_th - cl_pad_y * 2 - 4, line_y + 12)
+            cl_x2 = min(w - 4, cl_x1 + cl_tw + cl_pad_x * 2)
+            cl_y2 = cl_y1 + cl_th + cl_pad_y * 2
+            cv2.rectangle(annotated, (cl_x1, cl_y1), (cl_x2, cl_y2), BGR_CLEAN_CARD, -1)
+            cv2.rectangle(annotated, (cl_x1, cl_y1), (cl_x2, cl_y2), BGR_CLEAN_BORDER, 1)
+            cv2.putText(
+                annotated,
+                "Count line",
+                (cl_x1 + cl_pad_x, cl_y2 - cl_pad_y),
+                cl_font,
+                cl_scale,
+                BGR_CLEAN_WHITE,
+                2,
+                cv2.LINE_AA,
+            )
 
-    # Compact Right Tally (consistent with per-crate approaching count & loose pouches)
-    if not detect_pouches:
-        pouch_status_str = "IN CRATE: OFF"
-    elif approaching_pouches is None:
-        pouch_status_str = f"IN CRATE: --  |  LOOSE: {loose_pouches_in_view}"
+        # 2. One crisp white outline per crate (no IDs, confidences, or corner brackets)
+        for c_item in crate_items:
+            cx1, cy1, cx2, cy2 = c_item["bbox"]
+            cv2.rectangle(annotated, (cx1, cy1), (cx2, cy2), BGR_CLEAN_WHITE, 3, cv2.LINE_AA)
+
+        # 3. One small dot per detected pouch
+        dot_r = 5 if w < 1200 else 6
+        for p_item in pouch_items:
+            pcx, pcy = p_item["center"]
+            cv2.circle(annotated, (int(pcx), int(pcy)), dot_r, BGR_CLEAN_WHITE, -1, cv2.LINE_AA)
+            cv2.circle(annotated, (int(pcx), int(pcy)), dot_r + 1, BGR_CLEAN_DARK, 2, cv2.LINE_AA)
+
+        # 4. Single clean white pill label e.g. "22 of 22 seen"
+        if detect_pouches and approaching_pouches is not None:
+            seen_txt = f"{approaching_pouches} of {expected_pouches_per_crate} seen"
+            s_font = cv2.FONT_HERSHEY_SIMPLEX
+            s_scale = 0.66 if w < 1200 else 0.78
+            (s_tw, s_th), _ = cv2.getTextSize(seen_txt, s_font, s_scale, 2)
+            s_pad_x, s_pad_y = 16, 10
+            pill_w = s_tw + s_pad_x * 2
+            pill_h = s_th + s_pad_y * 2
+            pill_x1 = max(12, min(w - pill_w - 12, (w - pill_w) // 2))
+            pill_y1 = max(12, min(h - pill_h - 12, line_y - pill_h - 18))
+            cv2.rectangle(annotated, (pill_x1, pill_y1), (pill_x1 + pill_w, pill_y1 + pill_h), BGR_CLEAN_WHITE, -1)
+            cv2.rectangle(annotated, (pill_x1, pill_y1), (pill_x1 + pill_w, pill_y1 + pill_h), BGR_CLEAN_DARK, 1)
+            cv2.putText(
+                annotated,
+                seen_txt,
+                (pill_x1 + s_pad_x, pill_y1 + pill_h - s_pad_y),
+                s_font,
+                s_scale,
+                BGR_CLEAN_DARK,
+                2,
+                cv2.LINE_AA,
+            )
     else:
-        pouch_status_str = f"IN CRATE: {approaching_pouches}/{expected_pouches_per_crate}  |  LOOSE: {loose_pouches_in_view}"
-    crate_status_str = f"CRATES: {crates_in_view}" if detect_crates else "CRATES: OFF"
-    tally_str = f"{crate_status_str}   |   {pouch_status_str}"
-    (tw, _), _ = cv2.getTextSize(tally_str, hud_font, hud_scale * 0.85, 1)
-    cv2.putText(annotated, tally_str, (w - tw - 14, int(hud_h * 0.68)),
-                hud_font, hud_scale * 0.85, (235, 242, 250), 1, cv2.LINE_AA)
+        # Detailed engineering overlay (restored via Options -> "Detection details")
+        def _draw_corner_brackets(img, bx1, by1, bx2, by2, color, length=18, thick=2):
+            l = max(6, min(length, (bx2 - bx1) // 3, (by2 - by1) // 3))
+            cv2.line(img, (bx1, by1), (bx1 + l, by1), color, thick, cv2.LINE_AA)
+            cv2.line(img, (bx1, by1), (bx1, by1 + l), color, thick, cv2.LINE_AA)
+            cv2.line(img, (bx2, by1), (bx2 - l, by1), color, thick, cv2.LINE_AA)
+            cv2.line(img, (bx2, by1), (bx2, by1 + l), color, thick, cv2.LINE_AA)
+            cv2.line(img, (bx1, by2), (bx1 + l, by2), color, thick, cv2.LINE_AA)
+            cv2.line(img, (bx1, by2), (bx1, by2 - l), color, thick, cv2.LINE_AA)
+            cv2.line(img, (bx2, by2), (bx2 - l, by2), color, thick, cv2.LINE_AA)
+            cv2.line(img, (bx2, by2), (bx2, by2 - l), color, thick, cv2.LINE_AA)
+
+        def _draw_hud_pill(img, px, py, text, accent_bgr, font_scale=0.46, text_bgr=(240, 245, 250)):
+            font = cv2.FONT_HERSHEY_SIMPLEX
+            (tw, th), _ = cv2.getTextSize(text, font, font_scale, 1)
+            pad_x, pad_y = 9, 5
+            x1p, y1p = max(0, px), max(0, py - th - pad_y * 2)
+            x2p, y2p = min(w - 1, x1p + tw + pad_x * 2 + 4), min(h - 1, y1p + th + pad_y * 2)
+            cv2.rectangle(img, (x1p, y1p), (x2p, y2p), BGR_PANEL, -1)
+            cv2.rectangle(img, (x1p, y1p), (x2p, y2p), BGR_GRID_LINE, 1)
+            cv2.rectangle(img, (x1p, y1p), (min(w - 1, x1p + 3), y2p), accent_bgr, -1)
+            cv2.putText(img, text, (x1p + pad_x + 2, y2p - pad_y), font, font_scale, text_bgr, 1, cv2.LINE_AA)
+
+        if is_roi_enabled:
+            cv2.rectangle(annotated, (rx1, ry1), (rx2, ry2), BGR_GRID_LINE, 1)
+            _draw_corner_brackets(annotated, rx1, ry1, rx2, ry2, BGR_GOOSE_AQUA, length=28, thick=2)
+            _draw_hud_pill(annotated, rx1 + 10, max(58, ry1 + 26), "INSPECTION ROI  ACTIVE", BGR_GOOSE_AQUA, font_scale=0.44)
+
+        if tripwire_settings.get("enabled", True):
+            is_pulsing = tracker_state["pulse_frames"] > 0
+            if is_pulsing:
+                tracker_state["pulse_frames"] -= 1
+            tw_color = BGR_PASS_MINT if is_pulsing else BGR_MEXAI_CYAN
+            tw_thick = 3 if is_pulsing else 2
+
+            dash_len, gap_len = 18, 8
+            for sx in range(rx1, rx2, dash_len + gap_len):
+                ex = min(rx2, sx + dash_len)
+                cv2.line(annotated, (sx, line_y), (ex, line_y), tw_color, tw_thick, cv2.LINE_AA)
+
+            tri_l = np.array([[rx1, line_y - 6], [rx1 + 10, line_y], [rx1, line_y + 6]], dtype=np.int32)
+            tri_r = np.array([[rx2, line_y - 6], [rx2 - 10, line_y], [rx2, line_y + 6]], dtype=np.int32)
+            cv2.fillPoly(annotated, [tri_l, tri_r], tw_color)
+
+            tw_label = f"TRIPWIRE   CRATES: {tracker_state['total_counted_crates']}  |  POUCHES: {tracker_state['total_counted_pouches']}"
+            _draw_hud_pill(annotated, rx1 + 14, max(44, line_y - 8), tw_label, tw_color, font_scale=0.46)
+
+        for it in detected_items:
+            x1, y1, x2, y2 = it["bbox"]
+            bgr_color = it["bgr"]
+            obj_name = it["object"]
+            conf_pct = int(round(it["confidence"]))
+            tid = it["track_id"]
+
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), bgr_color, 1, cv2.LINE_AA)
+            _draw_corner_brackets(annotated, x1, y1, x2, y2, bgr_color, length=16, thick=2)
+
+            tid_tag = f" #{tid}" if tid is not None else ""
+            short_name = obj_name.replace("pouch_", "").replace("_", " ").upper()
+            label = f"{short_name}{tid_tag}  {conf_pct}%"
+            _draw_hud_pill(annotated, x1, max(26, y1 - 3), label, bgr_color, font_scale=0.44 if w < 1200 else 0.50)
+
+        hud_h = 34 if h < 1000 else 44
+        cv2.rectangle(annotated, (0, 0), (w, hud_h), BGR_PANEL, -1)
+        mid_w = w // 2
+        cv2.line(annotated, (0, hud_h), (mid_w, hud_h), BGR_GOOSE_AZURE, 2)
+        cv2.line(annotated, (mid_w, hud_h), (w, hud_h), BGR_MEXAI_CYAN, 2)
+
+        hud_font = cv2.FONT_HERSHEY_SIMPLEX
+        hud_scale = 0.48 if w < 1200 else 0.56
+        cv2.putText(annotated, "VISION", (14, int(hud_h * 0.68)),
+                    hud_font, hud_scale, BGR_GOOSE_AQUA, 2, cv2.LINE_AA)
+        cv2.putText(annotated, "|  CONVEYOR INSPECTION", (86 if w < 1200 else 98, int(hud_h * 0.68)),
+                    hud_font, hud_scale * 0.88, (215, 225, 238), 1, cv2.LINE_AA)
+
+        if not detect_pouches:
+            pouch_status_str = "IN CRATE: OFF"
+        elif approaching_pouches is None:
+            pouch_status_str = f"IN CRATE: --  |  LOOSE: {loose_pouches_in_view}"
+        else:
+            pouch_status_str = f"IN CRATE: {approaching_pouches}/{expected_pouches_per_crate}  |  LOOSE: {loose_pouches_in_view}"
+        crate_status_str = f"CRATES: {crates_in_view}" if detect_crates else "CRATES: OFF"
+        tally_str = f"{crate_status_str}   |   {pouch_status_str}"
+        (tw, _), _ = cv2.getTextSize(tally_str, hud_font, hud_scale * 0.85, 1)
+        cv2.putText(annotated, tally_str, (w - tw - 14, int(hud_h * 0.68)),
+                    hud_font, hud_scale * 0.85, (235, 242, 250), 1, cv2.LINE_AA)
 
     pouch_color_check: Dict[str, Any] = {}
     for cls_key, entries in pouch_hsv_groups.items():
@@ -2088,6 +2170,7 @@ def get_status():
     payload["remote_access"] = remote_access_monitor.get_status()
     payload["expected_pouches"] = expected_pouches_per_crate
     payload["confidence_cutoff"] = confidence_cutoff
+    payload["overlay_details"] = overlay_details
     payload["auto_shift_reset"] = get_auto_shift_reset_status()
     payload["daily_email"] = daily_email_reporter.get_public_status()
     payload["dataset_capture"] = dataset_collector.get_status()
@@ -2538,6 +2621,21 @@ def toggle_detection():
         "detect_pouches": detection_filters["detect_pouches"],
         "detect_crates": detection_filters["detect_crates"]
     })
+
+
+@app.route('/api/set_overlay_details', methods=['POST'])
+@require_supervisor
+def set_overlay_details():
+    """Toggle display-only video overlay between clean (default) and detailed HUD (shared across stream viewers)."""
+    global overlay_details
+    data = request.json or {}
+    if "enabled" in data:
+        overlay_details = bool(data["enabled"])
+    else:
+        overlay_details = not overlay_details
+    with frame_cond:
+        latest_telemetry["overlay_details"] = overlay_details
+    return jsonify({"ok": True, "overlay_details": overlay_details})
 
 
 @app.route('/api/reset_tripwire', methods=['POST'])
